@@ -8492,6 +8492,18 @@ public final class HookEntry implements IXposedHookLoadPackage {
             }
         }
 
+        // The w11.r1 builder path's own internal dispatch appears to funnel through the
+        // same app-foreground-gated NetSceneQueue mechanism documented on
+        // resolveNetSceneQueueInstance/wakeNetSceneQueueForeground, not just the explicit
+        // w11.r0 NetScene fallback below. Nudging it here, before the very first send
+        // attempt, reduces how often a real backgrounded send takes long enough to fall
+        // outside the "builder returned false" verification window below and get
+        // mistaken for a genuine failure -- which is what was producing real duplicate
+        // messages (the builder's send eventually lands for real, then the NetScene
+        // fallback -- now that it genuinely enqueues instead of self-cancelling -- sends
+        // the same text again).
+        wakeNetSceneQueueForeground(classLoader);
+
         int msgType = resolveMessageType(classLoader, wxid);
         Throwable builderUnavailable = null;
         Throwable directUnavailable = null;
@@ -8499,15 +8511,18 @@ public final class HookEntry implements IXposedHookLoadPackage {
         try {
             boolean sent = sendViaSendBuilder(classLoader, wxid, text, msgType);
             if (!sent) {
-                // Was 3000ms, too short: under load the builder's send can still land
-                // locally a few seconds later even after it returned false, and giving
-                // up early here made us fall through to NetScene and send the same text
-                // again for real -- producing real duplicate WeChat messages even though
-                // the server-side outbox only ever leased/attempted the item once.
-                // Match the "builder returned true" branch's 8000ms budget so a merely
-                // slow builder send has the same chance to be recognized before we try
-                // an independent fallback path.
-                long msgId = waitForOutgoingTextMessage(config, wxid, beforeMsgId, text, 8000L);
+                // Was 3000ms, then 8000ms -- both still too short. The w11.r0 NetScene
+                // fallback below used to be a safe no-op (it called NetSceneQueue.d(),
+                // which per the enqueueNetScene doc comment is CANCEL, not enqueue), so
+                // falling through early was harmless; now that it correctly uses .h() and
+                // genuinely re-sends, a false "builder failed" verdict here produces a
+                // real duplicate message once the builder's own send eventually lands
+                // (confirmed happening in real daily use, not just under backgrounded
+                // test conditions). Give the builder a much more generous window before
+                // concluding it truly didn't send -- a few extra seconds of apparent
+                // "slowness" is far cheaper than a real duplicate message to a real
+                // contact.
+                long msgId = waitForOutgoingTextMessage(config, wxid, beforeMsgId, text, 20000L);
                 if (msgId > 0L) {
                     log("sendText builder returned false but outgoing text was verified msgId=" + msgId);
                     return SendResult.sent(msgId);

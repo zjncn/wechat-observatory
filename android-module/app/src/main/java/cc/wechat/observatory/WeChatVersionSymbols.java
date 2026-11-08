@@ -462,8 +462,20 @@ final class WeChatVersionSymbols {
                     // name) now implements hi5.a instead of pi5.a.
                     "k95.a", "hi5.a",
                     "w11.r0", "q61.s0",
-                    "w11.s1", "xw1.p1",
-                    "aq1.l", "g20.n1",
+                    // CONFIRMED (not a guess): "xw1.p1" was blindly carried forward from
+                    // 8.0.79's own never-verified guess -- that class doesn't even exist in
+                    // 8.0.80 (confirmed absent from the shape index), which is why the w11.r1
+                    // builder path's very first class lookup threw ClassNotFoundException on
+                    // every single text send, forcing every send through the NetScene/
+                    // SendMsgEvent fallback chain unconditionally. Found the real factory by
+                    // searching for a static (String)->(w11.r1 builder) method matching the
+                    // exact signature sendViaSendBuilder expects: q61.t1.a(String) -> q61.s1.
+                    "w11.s1", "q61.t1",
+                    // q61.p1 (the static field type on q61.t1 that this gets assigned into)
+                    // is itself an empty marker interface, not instantiable directly --
+                    // aq1.l needs to be its concrete implementer. CONFIRMED via implementer
+                    // trick: exactly one class in the whole index implements q61.p1, aw1.l.
+                    "aq1.l", "aw1.l",
                     "c01.e2", "w41.e2",
                     // CONFIRMED independently twice: direct structural match AND as a
                     // positional hit inside the video constructor signature cross-check
