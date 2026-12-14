@@ -665,7 +665,10 @@ final class WeChatVersionSymbols {
             // next): cl0.o's methods line up positionally with wj0.o's cancelTask/initSync/
             // realSend trio (Nj/Oj/Sj, all (hr3.f0)V) -> cl0.o's hk/ik/lk (all (kv3.h0)V, same
             // relative position pattern); lk is the 3rd/send one, same as Sj was.
-            methods("Wi", "Ak", "Yj", "Zj", "k2", "Ej", "zj", "ak", "ek", "Oj", "lk", "Ij", "gk", "ik"),
+            // emojiManager CONFIRMED on a real device: com.tencent.mm.feature.emoji.b0's whole
+            // method list shifted positionally (old Ej..Vj -> new Rj..ok, a clean block shift),
+            // so old Ij ()Li82/h; -> new Zj ()Ldb2/h; (i82.h->db2.h package rename).
+            methods("Wi", "Ak", "Yj", "Zj", "k2", "Ej", "zj", "ak", "ek", "Oj", "lk", "Zj", "gk", "ik"),
             fields("x2", "i0", "k2", "j2", "l2", "C2", "t2", "B2", "m2"),
             aliases(
                     // CONFIRMED (exact fingerprint match in the 8.0.81 shape index).

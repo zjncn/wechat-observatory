@@ -7500,14 +7500,14 @@ public final class HookEntry implements IXposedHookLoadPackage {
         Class<?> callbackClass = findVersionedClass(classLoader, "r15.b");
         // Was "Y" through 8.0.79; 8.0.80 reassigned the 5-param overload to "Z" and gave "Y"
         // to a different 6-param overload (adds a MsgIdTalker we don't have) with the same
-        // leading/trailing types -- confirmed via exact signature match, not guessed. Try
-        // both rather than hardcoding one.
-        Method send;
-        try {
-            send = findMethod(emojiMgr.getClass(), "Z", String.class, emojiInfoClass, messageClass, callbackClass, int.class);
-        } catch (NoSuchMethodException unavailable) {
-            send = findMethod(emojiMgr.getClass(), "Y", String.class, emojiInfoClass, messageClass, callbackClass, int.class);
-        }
+        // leading/trailing types -- confirmed via exact signature match, not guessed. 8.0.81
+        // moved it again: "Z" is now the 6-param overload and the 5-param one we actually want
+        // is the two-char name "a0" (confirmed via exact signature match on db2.h). Try all
+        // three rather than hardcoding one.
+        Method send = findMethodAny(
+                emojiMgr.getClass(),
+                new Class<?>[]{String.class, emojiInfoClass, messageClass, callbackClass, int.class},
+                "a0", "Z", "Y");
         send.invoke(emojiMgr, wxid, emojiInfoClass.cast(emojiInfo), null, null, emojiOrdinal(emojiInfo));
         log("sendEmoji invoked EmojiMgrImpl");
     }
@@ -7628,9 +7628,17 @@ public final class HookEntry implements IXposedHookLoadPackage {
                 return null;
             }
             Object emojiMgr = findNoArgMethod(feature.getClass(), symbols.methods.emojiManager).invoke(feature);
+            // EmojiMgrImpl (i82.h on 8.0.80, db2.h on 8.0.81) has always carried two methods
+            // with the identical erased (String)->EmojiInfo signature -- an uppercase "N" that
+            // stays stable release to release (confirmed by its neighbors M/O/P also staying
+            // letter-for-letter stable) and the actual md5-lookup one, which was lowercase "y"
+            // through 8.0.80 but moved to "w" in 8.0.81 (the whole lowercase block got
+            // reassigned; "w" is the only other method sharing N's exact signature). Try both
+            // rather than hardcoding one.
             return emojiMgr == null
                     ? null
-                    : findMethod(emojiMgr.getClass(), "y", String.class).invoke(emojiMgr, emojiMd5.trim());
+                    : findMethodAny(emojiMgr.getClass(), new Class<?>[]{String.class}, "w", "y")
+                            .invoke(emojiMgr, emojiMd5.trim());
         }
         Object storageRoot = findNoArgMethod(findClass(classLoader, "com.tencent.mm.storage.n5"), "f").invoke(null);
         Object storage = findNoArgMethod(storageRoot.getClass(), "c").invoke(storageRoot);
@@ -8598,18 +8606,19 @@ public final class HookEntry implements IXposedHookLoadPackage {
             }
         }
 
-        // The w11.r1 builder path's own internal dispatch appears to funnel through the
-        // same app-foreground-gated NetSceneQueue mechanism documented on
-        // resolveNetSceneQueueInstance/wakeNetSceneQueueForeground, not just the explicit
-        // w11.r0 NetScene fallback below. Nudging it here, before the very first send
-        // attempt, reduces how often a real backgrounded send takes long enough to fall
-        // outside the "builder returned false" verification window below and get
-        // mistaken for a genuine failure -- which is what was producing real duplicate
-        // messages (the builder's send eventually lands for real, then the NetScene
-        // fallback -- now that it genuinely enqueues instead of self-cancelling -- sends
-        // the same text again).
-        wakeNetSceneQueueForeground(classLoader);
-
+        // Used to unconditionally nudge the NetSceneQueue foreground state here, before even
+        // trying the builder, on the theory that the w11.r1 builder's own internal dispatch
+        // funnels through the same queue. That reasoning predates this session's fix to
+        // resolveNetSceneQueueInstance (com.tencent.mm.modelbase.z2 -> b3, not the "a3" that
+        // was silently wrong) -- previously resolveNetSceneQueueInstance always threw here, so
+        // this call was a guaranteed-harmless no-op on every version until now. Confirmed on a
+        // real device that calling it unconditionally, now that it actually reaches the real
+        // queue, gets plain text sends (but not appmsg/link sends, which never call this)
+        // stuck showing "正在发送中" in WeChat's own UI forever -- the builder's own send
+        // never completes, waitForOutgoingTextMessage below times out, and the outbox ACKs a
+        // send that never really happened. Removed; sendViaNetScene (the actual designed
+        // fallback, further below) already nudges the queue itself right before it actually
+        // needs to use it, which is the correct place for this.
         int msgType = resolveMessageType(classLoader, wxid);
         Throwable builderUnavailable = null;
         Throwable directUnavailable = null;
@@ -8844,17 +8853,30 @@ public final class HookEntry implements IXposedHookLoadPackage {
         findMethod(builder.getClass(), "f", forwardInfo.getClass()).invoke(builder, forwardInfo);
     }
 
+    // CONFIRMED on a real device this was the root cause of a serious bug: c01.e2.C(wxid)
+    // reports the TYPE OF THE LAST MESSAGE EXCHANGED in that conversation (e.g. so WeChat's
+    // own UI can decide things like keyboard/input mode), not "what type should a brand new
+    // outgoing text message use". Whenever the most recent message in a chat happened to be
+    // an image (type 3) or a sticker (type 47) -- which is common for this bot's own regular
+    // traffic, not just test sends -- this returned that image-like type, and the plain text
+    // builder below was handed msgType=3/47 for what is unambiguously plain text. The
+    // recipient's client then renders the message as an image with no real image payload,
+    // which is exactly the "shows as a picture, stuck forever" symptom reported live: the
+    // local send looks completely successful (WeChat genuinely did send *something*), but
+    // what actually went out was a malformed image message, not the text the API asked for.
+    // isImageLikeMessageType already existed as a concept elsewhere in this file (used when
+    // reading a SOURCE message's type) but was never applied as a guard on THIS call site.
     private static int resolveMessageType(ClassLoader classLoader, String wxid) {
         try {
             Class<?> typeResolver = findVersionedClass(classLoader, "c01.e2");
             Object result = findMethod(typeResolver, "C", String.class).invoke(null, wxid);
             if (result instanceof Number) {
                 int value = ((Number) result).intValue();
-                return value > 0 ? value : 1;
+                return value > 0 && !isImageLikeMessageType(value) ? value : 1;
             }
             if (result != null) {
                 int value = Integer.parseInt(String.valueOf(result));
-                return value > 0 ? value : 1;
+                return value > 0 && !isImageLikeMessageType(value) ? value : 1;
             }
         } catch (Throwable t) {
             log("resolve message type failed, fallback to text type 1: " + shortError(t));
