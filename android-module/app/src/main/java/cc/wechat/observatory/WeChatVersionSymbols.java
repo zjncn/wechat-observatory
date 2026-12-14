@@ -835,6 +835,11 @@ final class WeChatVersionSymbols {
                     // CONFIRMED: real, stable namespace (not an obfuscated package), continuing
                     // the same w6->a7->e7 single-letter-shift pattern as every prior version.
                     "com.tencent.mm.vfs.w6", "com.tencent.mm.vfs.e7",
+                    // CONFIRMED on a real device: the sibling VFS class holding the
+                    // (String,boolean)->RandomAccessFile opener ("B") -- z6 on 8.0.80, d7 here.
+                    // Letters a/b (on w6's target) and A/B (on this class) are unchanged across
+                    // the rename; only the class's own literal name shifted.
+                    "com.tencent.mm.vfs.z6", "com.tencent.mm.vfs.d7",
                     // CRITICAL CORRECTION, same bug pattern as 13.56's "e9" mistake: the literal
                     // "com.tencent.mm.storage.f9" name was reused in 8.0.81 for a small, unrelated
                     // 3-method/6-field class with no relation to the message-record type -- the

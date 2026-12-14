@@ -149,7 +149,8 @@ public final class HookEntry implements IXposedHookLoadPackage {
     private static final Set<Long> VOICE_DOWNLOAD_DISPATCHED_IDS = new HashSet<>();
     private static final Set<Long> VIDEO_DOWNLOAD_DISPATCHED_IDS = new HashSet<>();
     private static final Map<Long, String> ORIGINAL_IMAGE_DOWNLOADED_PATHS = new LinkedHashMap<>();
-    private static final Set<Long> ORIGINAL_IMAGE_DIAGNOSTIC_REPORTED_IDS = new HashSet<>();
+    private static final Map<Long, String> ORIGINAL_IMAGE_PENDING_VFS_PATHS = new LinkedHashMap<>();
+    private static final Set<String> ORIGINAL_IMAGE_DIAGNOSTIC_REPORTED_IDS = new HashSet<>();
     private static final Set<String> EMOJI_INFO_DIAGNOSTIC_REPORTED_MD5 = new HashSet<>();
     private static volatile long LAST_MEDIA_RETRY_FAIL_LOG_AT = 0L;
     private static volatile long LAST_WEBSOCKET_FAIL_LOG_AT = 0L;
@@ -2715,7 +2716,17 @@ public final class HookEntry implements IXposedHookLoadPackage {
                 if ("toString".equals(name)) {
                     return "ObservatoryOriginalImageCallback(" + recordId + ")";
                 }
-                if ("f".equals(name) || "c".equals(name)) {
+                // CONFIRMED on a real device this callback interface (h70.w on 8.0.80, pb0.w
+                // on 8.0.81) got its method names reassigned between versions -- "f"/"c" (the
+                // completion variants, both with an (errorType,errorCode) int pair at args
+                // index 6/7) are "d"/"o" on 8.0.81, and the no-error-code "cancel" variant
+                // "n"/"l" is just "n" now (no "l" overload exists any more). Without this, the
+                // proxy still received every callback invocation fine, but silently matched
+                // none of the name checks below and did nothing -- the download request never
+                // got marked complete or failed, so every inbound image's post stayed deferred
+                // forever and the media-retry loop kept finding an empty payload on every
+                // attempt until it gave up ("media retry exhausted").
+                if ("f".equals(name) || "c".equals(name) || "d".equals(name) || "o".equals(name)) {
                     int errorType = intArgument(args, 6);
                     int errorCode = intArgument(args, 7);
                     if (errorType != 0 || errorCode != 0) {
@@ -2724,6 +2735,8 @@ public final class HookEntry implements IXposedHookLoadPackage {
                         captureOriginalImageDownloadPath(recordId, args);
                     }
                     log("original image download completed msgId=" + recordId
+                            + " method=" + name
+                            + " argc=" + (args == null ? 0 : args.length)
                             + " errorType=" + errorType
                             + " errorCode=" + errorCode);
                 } else if ("n".equals(name) || "l".equals(name)) {
@@ -2736,19 +2749,25 @@ public final class HookEntry implements IXposedHookLoadPackage {
 
     private static void captureOriginalImageDownloadPath(long recordId, Object[] args) {
         try {
-            Object scene = args != null && args.length > 9 ? args[9] : null;
+            // The scene (com.tencent.mm.modelbase.o1) is always the LAST parameter, but on
+            // 8.0.81 the "d" and "o" overloads that both resolve to this handler have
+            // different arities (10 vs 9 params) -- hardcoding index 9 left it permanently
+            // null for the shorter "o" overload ("scene is missing" every time it fired).
+            Object scene = args != null && args.length > 0 ? args[args.length - 1] : null;
             if (scene == null) {
                 logOriginalImageDiagnostic(recordId, "download callback scene is missing");
                 return;
             }
             String vfsPath = getStringField(scene, "y", "f387049y");
             if (isBlank(vfsPath)) {
-                logOriginalImageDiagnostic(recordId, "download callback path is empty");
+                logOriginalImageDiagnostic(recordId, "download callback path is empty sceneClass="
+                        + scene.getClass().getName());
                 return;
             }
             String localPath = materializeOriginalImagePath(recordId, scene.getClass().getClassLoader(), vfsPath);
             if (isBlank(localPath)) {
                 logOriginalImageDiagnostic(recordId, "downloaded image could not be materialized");
+                rememberPendingVfsPath(recordId, vfsPath);
                 return;
             }
             rememberOriginalImageDownloadedPath(recordId, localPath);
@@ -2757,6 +2776,20 @@ public final class HookEntry implements IXposedHookLoadPackage {
                     + " exists=" + file.isFile()
                     + " size=" + (file.isFile() ? file.length() : 0L));
         } catch (Throwable t) {
+            // CONFIRMED on a real device the callback can fire before WeChat finishes flushing
+            // the decrypted file to disk -- a short in-callback retry (up to 1.5s) was not
+            // always enough. Remembering the vfsPath here lets the existing media-retry loop
+            // (which already re-checks every few seconds for up to ~6 minutes) try
+            // materializing it again on each tick instead of giving up after one callback.
+            try {
+                Object scene = args != null && args.length > 0 ? args[args.length - 1] : null;
+                String vfsPath = scene == null ? "" : getStringField(scene, "y", "f387049y");
+                if (!isBlank(vfsPath)) {
+                    rememberPendingVfsPath(recordId, vfsPath);
+                }
+            } catch (Throwable ignored) {
+                // best-effort; the media-retry loop will simply keep finding no path
+            }
             logOriginalImageDiagnostic(recordId, "download callback path failed: " + shortError(rootCause(t)));
         }
     }
@@ -2765,8 +2798,14 @@ public final class HookEntry implements IXposedHookLoadPackage {
             long recordId,
             ClassLoader classLoader,
             String vfsPath) throws Exception {
+        // CONFIRMED on a real device this call never actually fired successfully before --
+        // "i" was never a real method on this class on ANY profile (structural shape index for
+        // com.tencent.mm.vfs.w6's real target, "a7"/"e7" depending on version, only ever has
+        // two declared static methods, "a" and "b", with "b" matching the expected
+        // (String,boolean)->String signature exactly). This fallback path had simply never
+        // been exercised until an inbound image's download finally got far enough to reach it.
         Class<?> vfsClass = findVersionedClass(classLoader, "com.tencent.mm.vfs.w6");
-        Object rawPath = findMethod(vfsClass, "i", String.class, boolean.class)
+        Object rawPath = findMethod(vfsClass, "b", String.class, boolean.class)
                 .invoke(null, vfsPath, false);
         String directPath = rawPath == null ? "" : String.valueOf(rawPath);
         if (!isBlank(directPath)) {
@@ -2786,8 +2825,30 @@ public final class HookEntry implements IXposedHookLoadPackage {
             throw new IOException("create inbound image cache failed");
         }
         File target = new File(dir, "image-" + recordId + ".img");
-        Object opened = findMethod(vfsClass, "B", String.class, boolean.class)
-                .invoke(null, vfsPath, false);
+        // CONFIRMED on a real device "B" (String,boolean)->RandomAccessFile was never a method
+        // on vfsClass (com.tencent.mm.vfs.w6's target) at all -- it lives on a sibling VFS class
+        // (com.tencent.mm.vfs.z6 on 8.0.80, d7 on 8.0.81), structurally confirmed as the only
+        // class in the vfs package with this exact signature. This fallback path had never
+        // actually been exercised before, so the wrong-class assumption went unnoticed.
+        Class<?> vfsRandomAccessClass = findVersionedClass(classLoader, "com.tencent.mm.vfs.z6");
+        Method openMethod = findMethod(vfsRandomAccessClass, "B", String.class, boolean.class);
+        // CONFIRMED on a real device the callback fires before WeChat finishes flushing the
+        // decrypted image to the path it just reported -- opening it immediately threw
+        // "ENOENT: No such file or directory" even though vfsPath was non-blank. A short
+        // retry (the file reliably appeared within a couple hundred ms) is simpler than wiring
+        // this into the separate media-retry thread, which never re-invokes this function.
+        Object opened = null;
+        for (int attempt = 0; attempt < 5; attempt++) {
+            try {
+                opened = openMethod.invoke(null, vfsPath, false);
+                break;
+            } catch (Exception e) {
+                if (attempt == 4) {
+                    throw e;
+                }
+                Thread.sleep(300L);
+            }
+        }
         if (!(opened instanceof java.io.RandomAccessFile)) {
             throw new IOException("WeChat VFS did not return a readable image file");
         }
@@ -2830,16 +2891,64 @@ public final class HookEntry implements IXposedHookLoadPackage {
         }
         synchronized (ORIGINAL_IMAGE_DOWNLOADED_PATHS) {
             String path = ORIGINAL_IMAGE_DOWNLOADED_PATHS.get(recordId);
-            return path == null ? "" : path;
+            if (!isBlank(path)) {
+                return path;
+            }
+        }
+        // Each call here comes from a media-retry tick (several seconds apart, up to ~6
+        // minutes total) -- a much better place to retry materializing a vfsPath that wasn't
+        // on disk yet when the download callback itself fired than busy-waiting there.
+        String pendingVfsPath;
+        synchronized (ORIGINAL_IMAGE_PENDING_VFS_PATHS) {
+            pendingVfsPath = ORIGINAL_IMAGE_PENDING_VFS_PATHS.get(recordId);
+        }
+        if (isBlank(pendingVfsPath)) {
+            return "";
+        }
+        try {
+            ClassLoader classLoader = runtimeClassLoader(WECHAT_CLASS_LOADER);
+            if (classLoader == null) {
+                return "";
+            }
+            String localPath = materializeOriginalImagePath(recordId.longValue(), classLoader, pendingVfsPath);
+            if (isBlank(localPath)) {
+                return "";
+            }
+            rememberOriginalImageDownloadedPath(recordId.longValue(), localPath);
+            synchronized (ORIGINAL_IMAGE_PENDING_VFS_PATHS) {
+                ORIGINAL_IMAGE_PENDING_VFS_PATHS.remove(recordId);
+            }
+            return localPath;
+        } catch (Throwable t) {
+            return "";
+        }
+    }
+
+    private static void rememberPendingVfsPath(long recordId, String vfsPath) {
+        if (recordId <= 0L || isBlank(vfsPath)) {
+            return;
+        }
+        synchronized (ORIGINAL_IMAGE_PENDING_VFS_PATHS) {
+            if (ORIGINAL_IMAGE_PENDING_VFS_PATHS.size() >= 256) {
+                ORIGINAL_IMAGE_PENDING_VFS_PATHS.clear();
+            }
+            ORIGINAL_IMAGE_PENDING_VFS_PATHS.put(Long.valueOf(recordId), vfsPath);
         }
     }
 
     private static void logOriginalImageDiagnostic(long recordId, String message) {
+        // CONFIRMED on a real device this per-recordId dedup (keyed only on recordId, not on
+        // the message) was hiding real outcomes: the download callback fires several times per
+        // image (progress/intermediate calls plus a final one), and once the FIRST call logged
+        // any diagnostic, every later call for the same recordId -- including the final "d"/"o"
+        // completion call that might have actually succeeded or failed differently -- went
+        // completely silent. Key on message too so each distinct outcome still gets logged once.
+        String key = recordId + "|" + message;
         synchronized (ORIGINAL_IMAGE_DIAGNOSTIC_REPORTED_IDS) {
             if (ORIGINAL_IMAGE_DIAGNOSTIC_REPORTED_IDS.size() >= 1024) {
                 ORIGINAL_IMAGE_DIAGNOSTIC_REPORTED_IDS.clear();
             }
-            if (!ORIGINAL_IMAGE_DIAGNOSTIC_REPORTED_IDS.add(Long.valueOf(recordId))) {
+            if (!ORIGINAL_IMAGE_DIAGNOSTIC_REPORTED_IDS.add(key)) {
                 return;
             }
         }
