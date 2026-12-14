@@ -806,23 +806,47 @@ func (s *Store) PollReplyActions(ctx context.Context, req bridge.ModulePollReque
 	if err != nil {
 		return nil, err
 	}
-	candidates := make([]bridge.OutboxLeaseCandidate, 0, limit)
-	autoSentIDs := make([]int64, 0, limit)
-	position := 0
+	// Read every row into memory and close the result set *before* running the
+	// per-candidate hasObservedOutgoingText check below: that check issues its
+	// own query on this same transaction/connection (tx.QueryRowContext), and
+	// MySQL's wire protocol does not allow starting a new query on a connection
+	// while a previous result set from that same connection is still open and
+	// being iterated. Doing so desyncs the connection -- it does not fail this
+	// one call cleanly, it corrupts the connection for whatever query runs next,
+	// which is why this previously surfaced as a "driver: bad connection" error
+	// on this and later calls, specifically whenever the batch contained a text
+	// item with attempt_count > 0 (the only case that reaches the nested query).
+	type scannedRow struct {
+		candidate bridge.OutboxLeaseCandidate
+		text      string
+		attempt   int
+		createdAt time.Time
+	}
+	scanned := make([]scannedRow, 0, limit)
 	for rows.Next() {
-		var candidate bridge.OutboxLeaseCandidate
-		var text string
-		var attemptCount int
-		var createdAt time.Time
-		candidate.Position = position
-		if err := rows.Scan(&candidate.ID, &candidate.WxID, &candidate.Kind, &text, &attemptCount, &createdAt); err != nil {
+		var row scannedRow
+		row.candidate.Position = len(scanned)
+		if err := rows.Scan(&row.candidate.ID, &row.candidate.WxID, &row.candidate.Kind, &row.text, &row.attempt, &row.createdAt); err != nil {
 			_ = rows.Close()
 			return nil, err
 		}
-		if attemptCount > 0 && candidate.Kind == bridge.OutboxKindText {
-			ok, err := s.hasObservedOutgoingText(ctx, tx, strings.TrimSpace(req.Device), strings.TrimSpace(req.WxID), strings.TrimSpace(candidate.WxID), text, createdAt)
+		scanned = append(scanned, row)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+
+	candidates := make([]bridge.OutboxLeaseCandidate, 0, limit)
+	autoSentIDs := make([]int64, 0, limit)
+	position := 0
+	for _, row := range scanned {
+		candidate := row.candidate
+		if row.attempt > 0 && candidate.Kind == bridge.OutboxKindText {
+			ok, err := s.hasObservedOutgoingText(ctx, tx, strings.TrimSpace(req.Device), strings.TrimSpace(req.WxID), strings.TrimSpace(candidate.WxID), row.text, row.createdAt)
 			if err != nil {
-				_ = rows.Close()
 				return nil, err
 			}
 			if ok {
@@ -830,14 +854,9 @@ func (s *Store) PollReplyActions(ctx context.Context, req bridge.ModulePollReque
 				continue
 			}
 		}
+		candidate.Position = position
 		candidates = append(candidates, candidate)
 		position++
-	}
-	if err := rows.Close(); err != nil {
-		return nil, err
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
 	}
 	for _, id := range autoSentIDs {
 		if _, err := tx.ExecContext(ctx, `

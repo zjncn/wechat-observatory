@@ -135,7 +135,14 @@ public final class HookEntry implements IXposedHookLoadPackage {
     private static volatile long MESSAGE_POLL_BACKOFF_UNTIL = 0L;
     private static volatile long LAST_MESSAGE_POLL_FAIL_LOG_AT = 0L;
     private static final long MESSAGE_POLL_BACKOFF_MS = 5000L;
-    private static final long[] MEDIA_RETRY_DELAYS_MS = new long[]{3000L, 10000L, 30000L, 120000L};
+    // Video's new resource-downloader-based trigger (requestVideoDownload) sometimes
+    // completes well within the old 120s cap and sometimes doesn't -- confirmed
+    // intermittent in real daily use, not a hard "never works" failure, consistent with
+    // real network transfer time for a full video file (unlike images/voice, which are
+    // small and fast) rather than a fundamentally broken trigger. Each retry re-triggers
+    // the download from scratch (see retryMediaUpload), so a longer tail gives it more
+    // chances to land instead of giving up while it may still be genuinely in flight.
+    private static final long[] MEDIA_RETRY_DELAYS_MS = new long[]{3000L, 10000L, 30000L, 120000L, 180000L};
     private static final Set<Long> MEDIA_RETRY_SCHEDULED_IDS = new HashSet<>();
     private static final Set<Long> MEDIA_UPLOAD_REPORTED_IDS = new HashSet<>();
     private static final Set<Long> ORIGINAL_IMAGE_DOWNLOAD_DISPATCHED_IDS = new HashSet<>();
@@ -2260,6 +2267,17 @@ public final class HookEntry implements IXposedHookLoadPackage {
                 if (type == 3) {
                     requestOriginalImageDownloadAsync(recordId, msgSvrId, talker);
                 } else if (type == 43 || type == 62) {
+                    // requestVideoDownloadAsync's own dispatch-dedup only clears on an
+                    // explicit exception; the new resource-downloader .start() call can
+                    // return true (no exception) without the underlying async download
+                    // ever actually producing a file -- confirmed intermittent in real
+                    // daily use, not a hard failure. Without this, a single silent no-op
+                    // "success" on the very first attempt would permanently block every
+                    // later retry round from ever trying again, no matter how long the
+                    // overall retry window is. Each retry round here means "the file still
+                    // isn't here", which is exactly when retrying the trigger itself (not
+                    // just re-checking for the file) is the right move.
+                    forgetVideoDownloadDispatch(recordId);
                     requestVideoDownloadAsync(recordId, talker);
                 }
                 String latestHint = resolveMediaHint(LAST_DATABASE, type, Long.valueOf(recordId), msgSvrId, mediaHint);
@@ -2530,15 +2548,41 @@ public final class HookEntry implements IXposedHookLoadPackage {
         if (message == null) {
             throw new IllegalStateException("video message record was not found");
         }
-        Class<?> serviceInterface = findVersionedClass(classLoader, "ri0.y1");
-        Object service = findMethod(findVersionedClass(classLoader, "i95.n0"), "c", Class.class)
-                .invoke(null, serviceInterface);
-        if (service == null) {
-            throw new IllegalStateException("VideoDownloadFeatureService is not available");
+        // VideoDownloadFeatureService (ri0.y1 / 8.0.80 real ij0.w, method historically
+        // called "jj"/"Gj"/"Mj" across versions) turned out to be a dead end: confirmed via
+        // decompiled source that every one of its methods is a read-only status check, not
+        // a real network-download trigger -- the undecompilable "jj"-lineage method just
+        // computes/returns the expected local path without starting any I/O. That's why
+        // proactively "downloading" via it never actually produced a file on disk despite
+        // never throwing. WeChat's own chat UI (ChattingMediaGroupVideoItemMvvmView) uses a
+        // completely different, newer mechanism to actually fetch a video: build an
+        // os4.u-implementing "resource" (com.tencent.mm.ui.chatting.gallery.t, taking the
+        // message record, a thumb-video-info struct, a timestamp wrapper, and a Function1
+        // reporting callback), wrap it in os4.p, and call .start() on it. Reconstructed via
+        // decompiled source read of that UI class's video-prepare path, not guessed. These
+        // are all brand new canonical entries (this feature was never implemented this way
+        // before 8.0.80) so there is no older-version alias to fall back to yet.
+        Class<?> thumbInfoHolderClass = findVersionedClass(classLoader, "fj0.s3");
+        Object thumbVideoInfo = findMethod(thumbInfoHolderClass, "d", messageClass).invoke(null, message);
+        if (thumbVideoInfo == null) {
+            throw new IllegalStateException("video thumb info was not found");
         }
-        Method download = findMethod(service.getClass(), "jj", messageClass);
-        Object result = download.invoke(service, message);
-        log("video download requested msgId=" + recordId + " result=" + result);
+        Class<?> timestampClass = findVersionedClass(classLoader, "xs4.c");
+        Object timestamp = findConstructor(timestampClass, long.class).newInstance(System.currentTimeMillis());
+        Class<?> reportCallbackClass = findVersionedClass(classLoader, "eb6.l");
+        Object reportCallback = Proxy.newProxyInstance(
+                classLoader,
+                new Class<?>[]{reportCallbackClass},
+                noOpFunction1Callback("ObservatoryVideoDownloadReportCallback"));
+        Class<?> thumbInfoClass = findVersionedClass(classLoader, "n71.u1");
+        Class<?> resourceClass = findVersionedClass(classLoader, "com.tencent.mm.ui.chatting.gallery.t");
+        Object resource = findConstructor(resourceClass, messageClass, thumbInfoClass, timestampClass, reportCallbackClass)
+                .newInstance(message, thumbVideoInfo, timestamp, reportCallback);
+        Class<?> resourceInterface = findVersionedClass(classLoader, "os4.u");
+        Class<?> downloaderClass = findVersionedClass(classLoader, "os4.p");
+        Object downloader = findConstructor(downloaderClass, resourceInterface).newInstance(resource);
+        Object started = findNoArgMethod(downloader.getClass(), "start").invoke(downloader);
+        log("video download requested msgId=" + recordId + " started=" + started);
     }
 
     private static boolean markVideoDownloadDispatched(long recordId) {
@@ -2632,6 +2676,29 @@ public final class HookEntry implements IXposedHookLoadPackage {
         record.bigPath = getStringField(model, "e", "f386891e");
         record.midPath = getStringField(model, "f", "f386892f");
         return record;
+    }
+
+    // Satisfies a Kotlin Function1-shaped callback (single abstract method
+    // "invoke(Object)->Object", confirmed via shape index on eb6.l) where the real
+    // implementation would only be used for UI play-stat reporting -- harmless to no-op
+    // for a background-triggered download that has no actual UI to report through.
+    private static InvocationHandler noOpFunction1Callback(final String label) {
+        return new InvocationHandler() {
+            @Override
+            public Object invoke(Object proxy, Method method, Object[] args) {
+                String name = method.getName();
+                if ("hashCode".equals(name)) {
+                    return System.identityHashCode(proxy);
+                }
+                if ("equals".equals(name)) {
+                    return args != null && args.length == 1 && proxy == args[0];
+                }
+                if ("toString".equals(name)) {
+                    return label;
+                }
+                return null;
+            }
+        };
     }
 
     private static InvocationHandler originalImageDownloadCallback(final long recordId) {
@@ -5068,6 +5135,8 @@ public final class HookEntry implements IXposedHookLoadPackage {
             } catch (Throwable t) {
                 result = SendResult.failed("outbox lane send failed: " + shortError(t));
             }
+            log("outbox item id=" + dispatchItem.id + " kind=" + dispatchItem.kind
+                    + " ok=" + result.ok + " error=" + result.error);
             ackEntries.add(new OutboxAckEntry(dispatchItem.index, outboxAck(dispatchItem.id, result)));
         }
         return ackEntries;
@@ -6880,12 +6949,13 @@ public final class HookEntry implements IXposedHookLoadPackage {
 
     // The static send(appMsg, String, String, String, String, byte[])->Pair method on this
     // otherwise-stable class has had its own single-letter name reassigned at least once
-    // ("I" through 8.0.79, "K" on 8.0.80, confirmed via exact signature match) even though
-    // nothing else about the class or call shape changed. Try known letters in order rather
-    // than hardcoding one, so a future reassignment degrades to a retry instead of breaking
-    // every appmsg-based send path (quote, chat-history, generic appmsg) at once.
+    // ("I" through 8.0.79, "K" on 8.0.80, "N" on 8.0.81 -- confirmed via exact signature match
+    // against the resolved appmsg param class oz0.r) even though nothing else about the class
+    // or call shape changed. Try known letters in order rather than hardcoding one, so a future
+    // reassignment degrades to a retry instead of breaking every appmsg-based send path (quote,
+    // chat-history, generic appmsg, link) at once.
     private static Method findAppMsgSendMethod(Class<?> appMsgLogicClass, Class<?> appMsgClass) throws NoSuchMethodException {
-        for (String name : new String[]{"I", "K", "J", "H"}) {
+        for (String name : new String[]{"N", "I", "K", "J", "H"}) {
             try {
                 return findMethod(appMsgLogicClass, name, appMsgClass,
                         String.class, String.class, String.class, String.class, byte[].class);
@@ -7616,16 +7686,52 @@ public final class HookEntry implements IXposedHookLoadPackage {
         // longitude's own first candidate is also "e" and silently overwrites
         // the latitude value that was just set. Detect the layout once up
         // front instead, then assign each field by its one correct name.
-        boolean legacyFieldLayout = isFieldOfType(params, "d", double.class);
-        String latitudeField = legacyFieldLayout ? "d" : "e";
-        String longitudeField = legacyFieldLayout ? "e" : "f";
-        String scaleField = legacyFieldLayout ? "f" : "g";
-        String labelField = legacyFieldLayout ? "g" : "h";
-        String poiNameField = legacyFieldLayout ? "h" : "i";
-        String infoURLField = legacyFieldLayout ? "i" : "j";
-        String poiIDField = legacyFieldLayout ? "j" : "k";
-        String fromPoiListField = legacyFieldLayout ? "k" : "l";
-        String poiTipsField = legacyFieldLayout ? "l" : "m";
+        // WeChat 8.0.81 inserted three more non-primitive/non-double fields ahead of
+        // latitude (confirmed via the shape index: dd0.w1's fields e/f/g are String/
+        // o61.l7/long, pushing the old "e"-layout's double pair to "i"/"j") -- same
+        // kind of shift as 8.0.78's, just by four letters instead of one this time.
+        // Detect each known layout by checking where the double pair actually lands
+        // instead of hardcoding a single offset.
+        String latitudeField;
+        String longitudeField;
+        String scaleField;
+        String labelField;
+        String poiNameField;
+        String infoURLField;
+        String poiIDField;
+        String fromPoiListField;
+        String poiTipsField;
+        if (isFieldOfType(params, "d", double.class)) {
+            latitudeField = "d";
+            longitudeField = "e";
+            scaleField = "f";
+            labelField = "g";
+            poiNameField = "h";
+            infoURLField = "i";
+            poiIDField = "j";
+            fromPoiListField = "k";
+            poiTipsField = "l";
+        } else if (isFieldOfType(params, "i", double.class)) {
+            latitudeField = "i";
+            longitudeField = "j";
+            scaleField = "k";
+            labelField = "l";
+            poiNameField = "m";
+            infoURLField = "n";
+            poiIDField = "o";
+            fromPoiListField = "p";
+            poiTipsField = "q";
+        } else {
+            latitudeField = "e";
+            longitudeField = "f";
+            scaleField = "g";
+            labelField = "h";
+            poiNameField = "i";
+            infoURLField = "j";
+            poiIDField = "k";
+            fromPoiListField = "l";
+            poiTipsField = "m";
+        }
         setDoubleFieldAny(params, latitude, latitudeField);
         setDoubleFieldAny(params, longitude, longitudeField);
         setIntFieldAny(params, scale, scaleField);

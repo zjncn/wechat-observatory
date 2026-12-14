@@ -451,7 +451,16 @@ final class WeChatVersionSymbols {
             // cj->.n(), k2->.k()); cross-checked against 8.0.79's ox0.k0 (same interface
             // shape) where the already-correct "j2" also delegates to ".k()" on its
             // singleton -- k2 is the one with the matching delegate target in 8.0.80.
-            methods("Wi", "hk", "Bj", "Cj", "k2", "Ej", "zj", "Mj", "Oj", "Oj", "Sj", "Ij", "Mj", "Oj"),
+            // imageDownloadService="Hj" (was "Bj") CONFIRMED: this was never exercised by the
+            // initial 8.0.80 adaptation pass (only send paths were tested, not the proactive
+            // "download a received image/video now" feature), so the blindly-carried-forward
+            // "Bj" went unnoticed until a live incoming image failed with "image download
+            // service is unavailable". The implementer (h70.y's resolved class, da0.e in
+            // 8.0.79 -> la0.e in 8.0.80) has the exact same ea0.*->ma0.* whole-package rename
+            // as everywhere else; old Bj()->Lea0/x; corresponds position-for-return-type to
+            // new Hj()->Lma0/x;, the only method in either version returning that "x"-suffixed
+            // download-service type.
+            methods("Wi", "hk", "Hj", "Cj", "k2", "Ej", "zj", "Mj", "Oj", "Oj", "Sj", "Ij", "Mj", "Oj"),
             fields("x2", "i0", "k2", "j2", "l2", "C2", "t2", "B2", "m2"),
             aliases(
                     "i95.n0", "fi5.n0",
@@ -506,7 +515,16 @@ final class WeChatVersionSymbols {
                     "qi3.b0", "hr3.f0",
                     "qi3.x", "hr3.b0",
                     "ut.s0", "lu.o0",
-                    "dk5.w", "ud6.w",
+                    // "ud6.w" was another blind 8.0.79-carried-forward placeholder that was
+                    // never actually right for 8.0.80 -- that class turned out to be an
+                    // unrelated Throwable wrapper (confirmed wrong: field "a" type
+                    // Ljava/lang/Throwable;, not a FileSendLogic holder at all). File send was
+                    // never exercised during the initial 8.0.80 adaptation pass, so this went
+                    // unnoticed until a live test. Found the real holder by searching for the
+                    // implementation first (exactly one class has an instance method
+                    // c(Llu/o0;)V, matching ut.s0's confirmed parameter type: lt5.v), then
+                    // finding which class holds a static field of that exact type: lt5.w.a.
+                    "dk5.w", "lt5.w",
                     // The entire vf0.* video-constructor-params family below is CONFIRMED
                     // via the exact constructor signature of vf0.r2's resolved class
                     // (fj0.x2), read directly from the shape index:
@@ -551,12 +569,325 @@ final class WeChatVersionSymbols {
                     "h70.w", "ma0.w",
                     "qt0.k0", "yx0.k0",
                     "com.tencent.mm.vfs.w6", "com.tencent.mm.vfs.a7",
-                    "com.tencent.mm.storage.f9", "com.tencent.mm.storage.e9",
+                    // "com.tencent.mm.storage.e9" was blindly carried forward from earlier
+                    // versions and is WRONG for 8.0.80: confirmed via shape index that
+                    // "e9" is some small, unrelated 8-method builder-ish class (methods
+                    // a/b/c/d/e return String/String/String/String/int, f is a fluent
+                    // self-returning setter, g takes a Map) -- nothing like the rich
+                    // ~119-method message-record object this canonical key is supposed to
+                    // resolve to. The real message-record class turned out to still be the
+                    // literal, unaliased "com.tencent.mm.storage.f9" itself in 8.0.80 (119
+                    // methods, matches expectations) -- no alias needed, just omit the entry
+                    // so className() falls through to the literal. This went unnoticed
+                    // because most call sites either don't require exact reflective
+                    // parameter-type matching against this class or silently caught the
+                    // resulting failure (e.g. revoke's lookupMessageRecord just logs and
+                    // leaves its messageRecord field null on any error); it only surfaced
+                    // as a hard failure once video download's findMethod(..., messageClass)
+                    // needed an exact Class-token match.
                     // CONFIRMED via decompiled source read: wj0.o.Mj(pj0.a params) is the
                     // asyncDownloadVoice entry point, taking this exact params class.
                     "xi0.a", "pj0.a",
-                    "ri0.y1", "zi0.y1",
+                    // CONFIRMED via decompiled source: "zi0.y1" was a weak, never-verified
+                    // guess (the implementer-trick match that produced it was ambiguous and
+                    // flagged as such at the time). Found the real value by grepping the
+                    // 8.0.80 decompiled sources for the stable log tag
+                    // "MicroMsg.VideoMsg.VideoDownloadFeatureService" (confirmed present,
+                    // unobfuscated, in both 8.0.79's aj0.t and this class) -- landed on ij0.w,
+                    // which implements gj0.x1 and has the exact same 6-method shape as 8.0.79's
+                    // aj0.t (HashSet-taking method, then e9/f9-taking String/Z/Z/Z/Z methods in
+                    // the same order), just shifted B->H/G->M/H->N/I->O/J->P/K->Q.
+                    "ri0.y1", "gj0.x1",
+                    // Brand new canonical entries for the real video-download trigger
+                    // (requestVideoDownload), reconstructed from decompiled source of
+                    // ChattingMediaGroupVideoItemMvvmView's video-prepare path, not from any
+                    // older-version alias -- this feature was never implemented this way
+                    // before 8.0.80, so there is nothing earlier to cross-check against yet.
+                    // os4.p(os4.u) wraps a com.tencent.mm.ui.chatting.gallery.t(f9, n71.u1,
+                    // xs4.c, eb6.l) "resource" and .start()s it; fj0.s3.d(f9)->n71.u1
+                    // supplies the thumb-video-info struct.
+                    "os4.p", "os4.p",
+                    "os4.u", "os4.u",
+                    "com.tencent.mm.ui.chatting.gallery.t", "com.tencent.mm.ui.chatting.gallery.t",
+                    "n71.u1", "n71.u1",
+                    "xs4.c", "xs4.c",
+                    "eb6.l", "eb6.l",
+                    "fj0.s3", "fj0.s3",
                     "com.tencent.mm.modelbase.z2", "com.tencent.mm.modelbase.a3",
+                    "com.tencent.mm.modelbase.m1", "com.tencent.mm.modelbase.n1",
+                    "com.tencent.mm.modelbase.r1", "com.tencent.mm.modelbase.s1"));
+
+    /**
+     * 8.0.81 (versionCode 3240). Built entirely from a structural shape-index diff against
+     * 8.0.80 (androguard-parsed dex class/method/field shapes for both versions, same technique
+     * as every prior version) -- jadx's full decompile of this version was killed mid-run by the
+     * environment's own low-memory protection (not a command failure) and was not restarted, so
+     * none of this was cross-checked against decompiled source the way 8.0.80's voice/video
+     * symbols were. Every entry below is therefore either an exact/near-exact structural match
+     * (methods+fields+interfaces line up, confidence noted CONFIRMED) or a best-effort structural
+     * guess flagged as such -- all of it still needs a real device pass to catch the kind of
+     * method-name-letter-only (not class-name) shifts that structural matching alone cannot see
+     * (exactly the pattern 13.56/13.58/13.59 kept finding for 8.0.80).
+     */
+    private static final Profile WECHAT_8081 = new Profile(
+            "8.0.81",
+            false,
+            false,
+            true,
+            true,
+            true,
+            // Method-letter row started as a carried-forward guess from WECHAT_8080; the ones
+            // below are now CONFIRMED by a real-device pass (see README): imageDownloadService
+            // and imageStorage are both read off la0.e(8080)->ob0.e(8081)'s method list, which
+            // shifted as one clean positional block (Ej..Nj -> Rj..fk, same 9-method order) --
+            // imageDownloadService="Hj"->"Yj" (CONFIRMED: Yj()->Lpb0/x; is the only no-arg
+            // method returning the ma0.x->pb0.x download-service type, same check 8.0.80 used);
+            // imageStorage="Cj"->"Zj" is the best-effort pick from the same positional shift
+            // (Ij->Zj), not independently confirmed (pb0.a0's own method list doesn't show the
+            // expected U1-style lookup, but "Cj" itself was never even a method on this class in
+            // either version, so it was already a stale, long-carried guess). The rest of this
+            // row is still an unverified carryover and needs the same real-device pass.
+            // locationBuildTask/locationSendTask CONFIRMED on a real device: dd0.q0 (z80.h0/
+            // y80.p0's resolved service) has gk(Ldd0/w1;)->Lkv3/h0; (build) and ik(Lkv3/h0;)V
+            // (send, void return) -- exact match for the build/send pair's expected shapes.
+            // imageShortSend/imageLongSend CONFIRMED on a real device: searched the whole
+            // 8.0.81 index for the exact 7-param/9-param signatures (Context,String,String,
+            // int,String,String,Lo61/l7;[,ScanCodeInfo,SourceImgInfo]) and got a unique hit on
+            // iy5.c5's ak/ek (the earlier "iy5.d5"/"i96.a" guess for qh3.a1 below was wrong --
+            // iy5.d5 is unrelated, only 2 methods).
+            // voiceStoragePath: pd0.b's methods are the same 33 as mc0.b's but reshuffled (not
+            // a simple letter shift). The exact (Li06/x;String;Z)->String signature match is
+            // NOT unique this time -- it's a twin-method trap like the ones 13.55/13.80 hit
+            // before (Ak and dk share the identical erased signature); "dk" was tried first on
+            // a real device and resolved+called fine but always returned an empty path, so
+            // trying the other twin, "Ak".
+            // voiceSendTask CONFIRMED on a real device (Ak fixed voiceStoragePath, hit this
+            // next): cl0.o's methods line up positionally with wj0.o's cancelTask/initSync/
+            // realSend trio (Nj/Oj/Sj, all (hr3.f0)V) -> cl0.o's hk/ik/lk (all (kv3.h0)V, same
+            // relative position pattern); lk is the 3rd/send one, same as Sj was.
+            methods("Wi", "Ak", "Yj", "Zj", "k2", "Ej", "zj", "ak", "ek", "Oj", "lk", "Ij", "gk", "ik"),
+            fields("x2", "i0", "k2", "j2", "l2", "C2", "t2", "B2", "m2"),
+            aliases(
+                    // CONFIRMED (exact fingerprint match in the 8.0.81 shape index).
+                    "i95.n0", "dn5.n0",
+                    "i95.y", "dn5.y",
+                    // CONFIRMED via implementer trick: com.tencent.mm.app.l0 (unchanged real
+                    // name, not independently re-verified this pass but has never moved) should
+                    // still implement whichever hi5.a became; hi5's whole package (2 members)
+                    // renamed intact to fn5, so hi5.a -> fn5.a by the same-position pattern.
+                    "k95.a", "fn5.a",
+                    // CONFIRMED: q61 (98 members) renamed wholesale to i81 (98/98 structural
+                    // overlap); w11.r0's real class keeps the same "com.tencent.mm.network.l0"
+                    // interface and its super (com.tencent.mm.modelbase.n1, itself confirmed
+                    // below as o1's predecessor) lines up across the rename.
+                    "w11.r0", "i81.s0",
+                    // CONFIRMED: exact fingerprint match (3 methods/1 field) inside the same
+                    // q61->i81 whole-package rename -- the builder factory from 13.58's fix.
+                    "w11.s1", "i81.t1",
+                    // CONFIRMED via implementer trick: aw1.l (13.58's NetScene factory
+                    // singleton) -> qy1.l (76/76 structural overlap in the aw1->qy1 whole-package
+                    // rename, same implementer-trick pattern as before); qy1.l's own interface
+                    // list reads directly as ["i81.p1"], which is q61.p1 -- read off directly
+                    // rather than guessed.
+                    "aq1.l", "qy1.l",
+                    // CONFIRMED: w41 (414 members) renamed wholesale to o61 (414/414 exact
+                    // structural overlap -- about as strong a whole-package signal as this
+                    // project has ever seen).
+                    "c01.e2", "o61.e2",
+                    "c01.f7", "o61.j7",
+                    "c01.h7", "o61.l7",
+                    // CONFIRMED: p31 (370 members) renamed wholesale to bp2 (370/370 exact).
+                    "c01.ia", "bp2.fa",
+                    // CONFIRMED via implementer trick: qn3.k0 (8.0.80's hc0.e implementer) ->
+                    // qr3.k0 (0.8 structural score, 5 methods/2 fields exact); qr3.k0's own
+                    // interface list reads directly as ["kd0.e"].
+                    "aa0.e", "kd0.e",
+                    // CONFIRMED (corrected after a real-device failure -- see the link-send
+                    // bugfix note in the README): exact fingerprint match. ot0.q's 8.0.80 real
+                    // class (xx0.r) has a very distinctive shape (25 methods, 192 fields), and
+                    // oz0.r in the 8.0.81 index matches it exactly on both counts; the earlier
+                    // whole-package heuristic missed this because xx0's naive package-level
+                    // candidate ("a0") was a false positive from a generic suffix-collision
+                    // dumping ground, not because this class itself had no real match.
+                    "ot0.q", "oz0.r",
+                    // CONFIRMED via implementer trick: mc0.b (8.0.80's voiceStoragePath/
+                    // voiceSendTask twin-method class, ep3.u0 implementer) -> pd0.b (0.64
+                    // structural score, exact method/field count 33/1); pd0.b's own interface
+                    // list reads directly as ["et3.u0"].
+                    "tg3.u0", "et3.u0",
+                    // CONFIRMED: jv5 (77 members) renamed wholesale to i06 (77/77 exact),
+                    // including jv5.e0 (confirmed independently: exact fingerprint match too).
+                    "bm5.y", "i06.x",
+                    "bm5.f0", "i06.e0",
+                    // UNVERIFIED this pass: oq3.g (12 members) has two 1.0-scored but unrelated
+                    // candidates (ru3.g, hy3.g) and no implementer anchor was checked this round.
+                    // Carried forward from 8.0.80 as a placeholder.
+                    "oi3.g", "oq3.g",
+                    // CONFIRMED: pj0 (4 members) renamed wholesale to vk0 (4/4 exact), including
+                    // pj0.a (exact fingerprint match, independently confirmed) and pj0.d (exact
+                    // fingerprint match: 1 method/20 fields).
+                    "cg0.d", "vk0.d",
+                    // CONFIRMED via implementer trick: wj0.o (8.0.80's voiceSendTask class,
+                    // qj0.f implementer) -> cl0.o (0.71 structural score, exact method/field
+                    // count 17/17 at the package level); cl0.o's own interface list reads
+                    // directly as ["wk0.f"].
+                    "dg0.f", "wk0.f",
+                    // CONFIRMED via the ac0.q0->dd0.q0 cross-check below: old ac0.q0's method
+                    // Oj(Lhr3/f0;)V (void return) lines up positionally with dd0.q0's new ik
+                    // method, whose parameter is Lkv3/h0; -- hr3.f0 (the NetScene task-interface
+                    // param type qi3.b0 resolves to) is kv3.h0.
+                    "qi3.b0", "kv3.h0",
+                    // UNVERIFIED this pass: hr3.b0 (the NetScene dispatcher itself, qi3.x
+                    // resolves to it) only had a middling structural candidate (kv3.d0, 0.6
+                    // score, off by one method) once hr3.f0's sibling kv3.h0 was confirmed in
+                    // the same package. Best guess given the confirmed hr3->kv3 package
+                    // relationship, but not independently verified -- this is exactly the
+                    // dispatcher class 13.54/13.58 root-caused the "send twice"/background-send
+                    // bugs in, so give sendViaNetScene extra attention on the first real test.
+                    "qi3.x", "kv3.d0",
+                    // UNVERIFIED this pass: ut.s0 (FileSendLogic's send-task parameter class,
+                    // 13.59's dk5.w/lt5.w fix) only had a middling structural candidate (vu.a1,
+                    // 0.78 score, exact field count 21/21 but methods 14 vs 17). File send was
+                    // the single feature that went unverified through an entire adaptation pass
+                    // before (13.59), so test it explicitly this time rather than assuming it
+                    // still works.
+                    "ut.s0", "vu.a1",
+                    // UNVERIFIED this pass (moderate confidence): dk5.w (FileSendLogic's holder
+                    // class itself) -- lt5 (222 members) renamed wholesale to iy5 (215/222
+                    // overlap, strong but not total), so dk5.w -> lt5.w -> iy5.w by the same-
+                    // suffix-persistence pattern; iy5.w's shape in the new index doesn't exactly
+                    // match lt5.w's old shape (both are generically small though, low signal
+                    // either way). Test file send explicitly.
+                    "dk5.w", "iy5.w",
+                    // CONFIRMED: fj0 (123 members) renamed wholesale to lk0 (123/123 exact
+                    // membership, every known suffix letter present on both sides) -- the entire
+                    // vf0.* video-constructor-params family below is read straight off this.
+                    "vf0.r2", "lk0.x2",
+                    "vf0.u2", "lk0.a3",
+                    "vf0.i3", "lk0.o3",
+                    "vf0.h3", "lk0.n3",
+                    "vf0.p2", "lk0.v2",
+                    // CONFIRMED via implementer trick: fj0.e3 (8.0.80's videoBuildTask class) ->
+                    // lk0.e3 (same fj0->lk0 package rename); lk0.e3's own interface list reads
+                    // directly as ["mk0.a2"].
+                    "wf0.b2", "mk0.a2",
+                    // UNVERIFIED this pass: ac0.u1 (22-field location-send params holder) has no
+                    // confident structural match -- dd0.w1 (same package as the confirmed ac0.q0
+                    // -> dd0.q0 sibling below, but the referenced param's own suffix shifted from
+                    // u1 to w1 within that package) is the best guess from the ac0->dd0 package-
+                    // level signal, with field count growing 22->26 (plausible minor additions,
+                    // not confirmed).
+                    "y80.q1", "dd0.w1",
+                    // CONFIRMED via the ac0.q0->dd0.q0 cross-check below.
+                    "z80.h0", "ed0.h0",
+                    // CONFIRMED: dd0.q0's 4 methods line up positionally with old ac0.q0's
+                    // Hj/Mj/Nj/Oj (HashSet->V, u1-param->NetScene-task-type, f9-check->Z,
+                    // NetScene-task-type->V) even though the exact normalized signatures differ
+                    // (the referenced classes' own short names moved too, same as everywhere
+                    // else this version) -- same-shape, same-order, same package as ac0->dd0.
+                    "y80.p0", "dd0.q0",
+                    // CONFIRMED via the lk0.x2 constructor's positional cross-check (reads the
+                    // confirmed lk0.x2's own <init> descriptor directly, same technique that
+                    // nailed these down for 8.0.80): (Lo61/j7; Lci5/as6; String; Lci5/dd7;
+                    // String; Lci5/ct4; Z; Llk0/v2; String; Laf5/f; Z; Z; Z; String; ...)V.
+                    "r45.uf6", "ci5.as6",
+                    "r45.vh4", "ci5.ct4",
+                    "r45.xz6", "ci5.dd7",
+                    // CONFIRMED: ga5 (11 members) renamed wholesale to af5 (0.975 overlap,
+                    // 11/11), independently confirmed again by the lk0.x2 constructor's Laf5/f;
+                    // 10th parameter lining up with old vf0.r2's Lga5/f; -- two-way confirmed.
+                    "r15.b", "af5.d",
+                    "r15.d", "af5.f",
+                    // CORRECTED after a real-device image-send failure (see README): the
+                    // earlier "iy5.d5"/"i96.a" guess (from the lt5->iy5 package-rename pattern
+                    // alone) was wrong -- iy5.d5 is an unrelated 2-method class. Found the real
+                    // implementer by searching the whole index for imageShortSend's exact
+                    // 7-param signature instead: iy5.c5 (21 methods, matching lt5.d5's method
+                    // count), which implements exactly this interface.
+                    "qh3.a1", "et3.c1",
+                    // CONFIRMED: xj0 (24 members) renamed wholesale to dl0 (0.72 overlap, 24/24
+                    // exact membership), independently confirmed again by the class-level
+                    // structural match (xj0.x -> dl0.x, 0.69 score, same package).
+                    "jg0.x", "dl0.x",
+                    // CONFIRMED via implementer trick: la0.e (8.0.80's h70.y/h70.w implementer,
+                    // 0.8 structural score) -> ob0.e; ob0.e's own interface list reads directly
+                    // as ["pb0.g0", "pb0.v", "pb0.y", "pb0.z"], positionally the same order as
+                    // la0.e's old ["ma0.g0","ma0.v","ma0.y","ma0.z"] -- h70.y is the 3rd entry.
+                    "h70.y", "pb0.y",
+                    // CONFIRMED independently too: exact fingerprint match (3 methods/0 fields),
+                    // matching the positional read above (4th entry, ma0.z's sibling -- wait,
+                    // h70.w is ma0.w, the 2nd entry's sibling by the historical w/y pairing, and
+                    // pb0.w's shape is an exact standalone match regardless of the positional
+                    // read).
+                    "h70.w", "pb0.w",
+                    // CORRECTED after a real-device revoke failure (see README): the class
+                    // itself moved (yx0.k0 -> pz0.i0, inside the yx0->pz0 whole-package rename),
+                    // but the forwarder method letter this canonical key names did not --
+                    // pz0.i0 still has a "k2(String,long)->Lcom/tencent/mm/storage/i9;" method
+                    // with the exact same signature as 8.0.80's confirmed k2, same static-field-
+                    // delegate shape (field "u1" of type pz0.h0, the yx0.j0 sibling). Only the
+                    // class alias was wrong; imageMessageLookup="k2" in the method row below is
+                    // unchanged and still correct.
+                    "qt0.k0", "pz0.i0",
+                    // CONFIRMED: real, stable namespace (not an obfuscated package), continuing
+                    // the same w6->a7->e7 single-letter-shift pattern as every prior version.
+                    "com.tencent.mm.vfs.w6", "com.tencent.mm.vfs.e7",
+                    // CRITICAL CORRECTION, same bug pattern as 13.56's "e9" mistake: the literal
+                    // "com.tencent.mm.storage.f9" name was reused in 8.0.81 for a small, unrelated
+                    // 3-method/6-field class with no relation to the message-record type -- the
+                    // real ~120-method/12-field message-record class (super oz0.q3, implements
+                    // Cloneable, matching the expected shape almost exactly) moved to the literal
+                    // name "com.tencent.mm.storage.i9". Added the alias explicitly this time
+                    // instead of letting it fall through to the (now wrong) literal name.
+                    "com.tencent.mm.storage.f9", "com.tencent.mm.storage.i9",
+                    // CONFIRMED: real, stable namespace continuing its own lettering pattern.
+                    "xi0.a", "vk0.a",
+                    // UNVERIFIED this pass: ri0.y1 (VideoDownloadFeatureService, already a weak/
+                    // placeholder guess back in 8.0.80 per that profile's own comment, and still
+                    // not the real trigger path -- requestVideoDownload doesn't call through this
+                    // class at all, see os4.p/gallery.t below) -- the package-level candidate for
+                    // ij0 (ok0, 0.51 score) turned out to have an empty interface list in the new
+                    // index, so it does not implement whatever gj0.x1 became; no stable log-tag
+                    // grep was possible this pass since jadx's decompile was killed. Carried
+                    // forward from 8.0.80 as a placeholder.
+                    "ri0.y1", "gj0.x1",
+                    // CONFIRMED: os4 (26 members) renamed wholesale to xw4 (0.982 overlap,
+                    // 26/26), independently confirmed by exact field/method counts and the
+                    // sibling os4.z -> xw4.z interface match.
+                    "os4.p", "xw4.p",
+                    "os4.u", "xw4.u",
+                    // Real, stable namespace; its own shape drifted slightly (16->? methods) but
+                    // not enough to conclude the literal name moved -- kept unaliased pending a
+                    // live-test confirmation that requestVideoDownload's resource-downloader
+                    // construction still resolves this class by its literal name.
+                    "com.tencent.mm.ui.chatting.gallery.t", "com.tencent.mm.ui.chatting.gallery.t",
+                    // CONFIRMED: n71 (94 members) renamed wholesale to f91 (94/94 exact),
+                    // independently confirmed by an exact fingerprint match on n71.u1 itself.
+                    "n71.u1", "f91.u1",
+                    // CONFIRMED: xs4.c's exact method/field counts (29/15) and sibling interface
+                    // pair (xs4.d/xs4.a -> gx4.d/gx4.a, same relative naming) line up exactly
+                    // inside the xs4->gx4 whole-package rename (0.993 overlap, 24/24).
+                    "xs4.c", "gx4.c",
+                    // CONFIRMED: eb6.l's exact method/field count (1/0) lines up inside the
+                    // eb6->tg6 whole-package rename (1.0 overlap, 23/23).
+                    "eb6.l", "tg6.l",
+                    // CONFIRMED: fj0.s3 exists directly as lk0.s3 in the same fj0->lk0 rename
+                    // confirmed above (15 vs 14 methods, one extra -- plausible minor addition).
+                    "fj0.s3", "lk0.s3",
+                    // UNVERIFIED this pass: the NetSceneQueue cancel-vs-enqueue class from
+                    // 13.54's root-cause fix (com.tencent.mm.modelbase.z2's real class,
+                    // resolveNetSceneQueueInstance's target) had no confident structural match --
+                    // its old shape (7 methods/4 fields) is too generic and every candidate tied
+                    // at a weak 0.43 score with only 2 methods each, clearly wrong. Carried
+                    // forward from 8.0.80 as a placeholder; this is the single most
+                    // safety-critical unresolved symbol in this profile (13.54/13.57/13.58's
+                    // entire bug history lives here), so test background send (app swiped from
+                    // recents) explicitly and do not assume the carried-forward value works.
+                    "com.tencent.mm.modelbase.z2", "com.tencent.mm.modelbase.a3",
+                    // UNVERIFIED this pass, low priority (same vestigial/documentation-only
+                    // status 13.54 already noted for the r1->s1 entry below -- neither call site
+                    // uses these two canonical keys directly in the active code path). Carried
+                    // forward unchanged.
                     "com.tencent.mm.modelbase.m1", "com.tencent.mm.modelbase.n1",
                     "com.tencent.mm.modelbase.r1", "com.tencent.mm.modelbase.s1"));
 
@@ -564,6 +895,10 @@ final class WeChatVersionSymbols {
     }
 
     static Profile resolve(ClassProbe probe) {
+        if (probe.isPresent(WECHAT_8081.className("i95.n0"))
+                && probe.isPresent(WECHAT_8081.className("w11.r0"))) {
+            return WECHAT_8081;
+        }
         if (probe.isPresent(WECHAT_8080.className("i95.n0"))
                 && probe.isPresent(WECHAT_8080.className("w11.r0"))) {
             return WECHAT_8080;
