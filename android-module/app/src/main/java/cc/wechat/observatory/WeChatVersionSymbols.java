@@ -874,21 +874,24 @@ final class WeChatVersionSymbols {
                     // CONFIRMED: fj0.s3 exists directly as lk0.s3 in the same fj0->lk0 rename
                     // confirmed above (15 vs 14 methods, one extra -- plausible minor addition).
                     "fj0.s3", "lk0.s3",
-                    // UNVERIFIED this pass: the NetSceneQueue cancel-vs-enqueue class from
-                    // 13.54's root-cause fix (com.tencent.mm.modelbase.z2's real class,
-                    // resolveNetSceneQueueInstance's target) had no confident structural match --
-                    // its old shape (7 methods/4 fields) is too generic and every candidate tied
-                    // at a weak 0.43 score with only 2 methods each, clearly wrong. Carried
-                    // forward from 8.0.80 as a placeholder; this is the single most
-                    // safety-critical unresolved symbol in this profile (13.54/13.57/13.58's
-                    // entire bug history lives here), so test background send (app swiped from
-                    // recents) explicitly and do not assume the carried-forward value works.
-                    "com.tencent.mm.modelbase.z2", "com.tencent.mm.modelbase.a3",
-                    // UNVERIFIED this pass, low priority (same vestigial/documentation-only
-                    // status 13.54 already noted for the r1->s1 entry below -- neither call site
-                    // uses these two canonical keys directly in the active code path). Carried
-                    // forward unchanged.
-                    "com.tencent.mm.modelbase.m1", "com.tencent.mm.modelbase.n1",
+                    // CONFIRMED on a real device (transfer decline hit this first --
+                    // com.tencent.mm.modelbase.z2 -> a3 was carried forward unchanged from
+                    // 8.0.80, but "a3" the literal name got reused in 8.0.81 for a completely
+                    // unrelated 23-method class, same reused-name trap as 13.x's com.tencent.
+                    // mm.storage.f9). Searched the whole index for the exact old shape (4 static
+                    // fields: HandlerThread, one modelbase-type wrapper, two Executors) and got
+                    // a unique hit on com.tencent.mm.modelbase.b3 -- 7 methods/4 fields, same
+                    // positional layout, field letter "b" (the wrapper field
+                    // resolveNetSceneQueueInstance reads) unchanged.
+                    "com.tencent.mm.modelbase.z2", "com.tencent.mm.modelbase.b3",
+                    // CONFIRMED on a real device: enqueueNetScene's findMethod(netSceneQueue,
+                    // "h", m1-alias, int) threw NoSuchMethodException because the carried-
+                    // forward "n1" is stale -- the real queue class (resolved structurally as
+                    // com.tencent.mm.modelbase.t1, the true current name behind the vestigial
+                    // r1/s1 keys) has "h (Lcom/tencent/mm/modelbase/o1; I)Z", an exact match for
+                    // the scene-param-plus-int enqueue signature. m1 -> o1, not n1.
+                    "com.tencent.mm.modelbase.m1", "com.tencent.mm.modelbase.o1",
+                    // Still unverified/vestigial, not used directly by any active call site.
                     "com.tencent.mm.modelbase.r1", "com.tencent.mm.modelbase.s1"));
 
     private WeChatVersionSymbols() {
