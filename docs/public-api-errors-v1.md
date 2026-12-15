@@ -33,6 +33,7 @@
 | `invalid_cursor` | 400 | cursor 不是非负整数。 | 修正 cursor 存储。 |
 | `invalid_outbox_id` | 400 | outbox id 不是正整数。 | 修正调用方。 |
 | `invalid_media_path` | 400 | 媒体路径为空或路径非法。 | 只使用消息 envelope 返回的 `/api/media/...`。 |
+| `device_required` | 400 | 调用 `/api/v1/outbox/cancel` 时用管理密码但没有显式传 `device`。 | 补上 device；API Key 调用无需此字段。 |
 
 ## 资源状态
 
@@ -42,6 +43,7 @@
 | `media_not_found` | 404 | 媒体文件不存在。 | 可短暂重试；持续失败则标记缺失。 |
 | `admin_read_failed` | 500 | 服务端读取存储失败。 | 指数退避重试并告警。 |
 | `outbox_read_failed` | 500 | 服务端读取 outbox 失败。 | 指数退避重试并告警。 |
+| `cancel_failed` | 500 | 服务端取消 outbox 任务失败。 | 指数退避重试并告警。 |
 
 ## 出站 ACK 语义
 

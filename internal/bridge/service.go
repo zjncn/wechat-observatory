@@ -9,6 +9,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"strconv"
@@ -386,6 +387,25 @@ func (s *Service) OutboxItem(ctx context.Context, id int64) (ModuleOutboxItem, e
 		return ModuleOutboxItem{}, ErrOutboxItemNotFound
 	}
 	return s.outbox.GetReplyAction(ctx, id)
+}
+
+// CancelPendingOutbox cancels still-pending outbox items for one device.
+// device is mandatory (callers must already be scoped to a single device by
+// the HTTP layer; an API key bound to a device can never pass another
+// device's name here) so this can never cancel another caller's backlog.
+func (s *Service) CancelPendingOutbox(ctx context.Context, device string, ownerWxID string, ids []int64) (int64, error) {
+	device = strings.TrimSpace(device)
+	if device == "" {
+		return 0, errors.New("device is required")
+	}
+	count, err := s.outbox.CancelOutbox(ctx, device, strings.TrimSpace(ownerWxID), ids)
+	if err != nil {
+		return 0, err
+	}
+	if count > 0 {
+		s.notifyOutbox(device)
+	}
+	return count, nil
 }
 
 func (s *Service) prepareMediaAction(req SendActionRequest, ownerWxID string) (SendActionRequest, error) {

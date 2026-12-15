@@ -74,6 +74,7 @@ func (s *HTTPServer) Handler() http.Handler {
 	mux.HandleFunc("GET /api/v1/messages", s.requirePublicAPI(s.getV1Messages))
 	mux.HandleFunc("GET /api/v1/ws", s.requirePublicAPI(s.publicWebSocket))
 	mux.HandleFunc("GET /api/v1/outbox/", s.requirePublicAPI(s.getV1OutboxItem))
+	mux.HandleFunc("POST /api/v1/outbox/cancel", s.requirePublicAPI(s.cancelV1Outbox))
 	mux.HandleFunc("GET /api/v1/contacts", s.requirePublicAPI(s.moduleContacts))
 	mux.HandleFunc("GET /api/v1/modules/status", s.requirePublicAPI(s.moduleStatuses))
 	mux.HandleFunc("GET /admin", s.adminPage)

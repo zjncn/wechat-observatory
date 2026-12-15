@@ -125,6 +125,37 @@ func (o *MemoryOutbox) AckReplyActions(_ context.Context, req ModuleAckRequest) 
 	return out, nil
 }
 
+func (o *MemoryOutbox) CancelOutbox(_ context.Context, device string, ownerWxID string, ids []int64) (int64, error) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	var idSet map[int64]bool
+	if len(ids) > 0 {
+		idSet = make(map[int64]bool, len(ids))
+		for _, id := range ids {
+			idSet[id] = true
+		}
+	}
+	now := o.now()
+	var cancelled int64
+	for i := range o.items {
+		if o.items[i].Device != device || o.items[i].Status != "pending" {
+			continue
+		}
+		if strings.TrimSpace(ownerWxID) != "" && strings.TrimSpace(o.items[i].OwnerWxID) != strings.TrimSpace(ownerWxID) {
+			continue
+		}
+		if idSet != nil && !idSet[o.items[i].ID] {
+			continue
+		}
+		o.items[i].Status = "cancelled"
+		o.items[i].LastError = "cancelled_by_client"
+		o.items[i].leaseUntil = time.Time{}
+		o.items[i].UpdatedAt = formatRFC3339(now)
+		cancelled++
+	}
+	return cancelled, nil
+}
+
 func (o *MemoryOutbox) GetReplyAction(_ context.Context, id int64) (ModuleOutboxItem, error) {
 	o.mu.Lock()
 	defer o.mu.Unlock()

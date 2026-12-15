@@ -2404,6 +2404,32 @@ func (o *fakeOutbox) AckReplyActions(_ context.Context, req ModuleAckRequest) ([
 	return out, nil
 }
 
+func (o *fakeOutbox) CancelOutbox(_ context.Context, device string, ownerWxID string, ids []int64) (int64, error) {
+	var idSet map[int64]bool
+	if len(ids) > 0 {
+		idSet = make(map[int64]bool, len(ids))
+		for _, id := range ids {
+			idSet[id] = true
+		}
+	}
+	var cancelled int64
+	for i := range o.items {
+		if o.items[i].Device != device || o.items[i].Status != "pending" {
+			continue
+		}
+		if ownerWxID != "" && o.items[i].OwnerWxID != "" && o.items[i].OwnerWxID != ownerWxID {
+			continue
+		}
+		if idSet != nil && !idSet[o.items[i].ID] {
+			continue
+		}
+		o.items[i].Status = "cancelled"
+		o.items[i].LastError = "cancelled_by_client"
+		cancelled++
+	}
+	return cancelled, nil
+}
+
 func (o *fakeOutbox) GetReplyAction(_ context.Context, id int64) (ModuleOutboxItem, error) {
 	for _, item := range o.items {
 		if item.ID == id {

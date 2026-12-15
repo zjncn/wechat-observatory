@@ -24,6 +24,7 @@ type Outbox interface {
 	PollReplyActions(ctx context.Context, req ModulePollRequest) ([]ModuleOutboxItem, error)
 	AckReplyActions(ctx context.Context, req ModuleAckRequest) ([]ModuleOutboxItem, error)
 	GetReplyAction(ctx context.Context, id int64) (ModuleOutboxItem, error)
+	CancelOutbox(ctx context.Context, device string, ownerWxID string, ids []int64) (int64, error)
 }
 
 type ModuleActivityRecorder interface {

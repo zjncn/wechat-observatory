@@ -952,6 +952,48 @@ func (s *Store) AckReplyActions(ctx context.Context, req bridge.ModuleAckRequest
 	return s.listOutboxItemsForDevice(ctx, ids, req.Device)
 }
 
+func (s *Store) CancelOutbox(ctx context.Context, device string, ownerWxID string, ids []int64) (int64, error) {
+	device = strings.TrimSpace(device)
+	if device == "" {
+		return 0, errors.New("device is required")
+	}
+	ownerWxID = strings.TrimSpace(ownerWxID)
+	if len(ids) == 0 {
+		result, err := s.db.ExecContext(ctx, `
+			UPDATE bridge_module_outbox
+			SET status = 'cancelled', last_error = 'cancelled_by_client', lease_until = NULL
+			WHERE device = ? AND (? = '' OR owner_wxid = ?) AND status = 'pending'`,
+			device, ownerWxID, ownerWxID,
+		)
+		if err != nil {
+			return 0, err
+		}
+		return result.RowsAffected()
+	}
+	ids = positiveIDs(ids)
+	if len(ids) == 0 {
+		return 0, nil
+	}
+	placeholders := make([]string, 0, len(ids))
+	args := make([]any, 0, len(ids)+3)
+	args = append(args, device, ownerWxID, ownerWxID)
+	for _, id := range ids {
+		placeholders = append(placeholders, "?")
+		args = append(args, id)
+	}
+	result, err := s.db.ExecContext(ctx, fmt.Sprintf(`
+		UPDATE bridge_module_outbox
+		SET status = 'cancelled', last_error = 'cancelled_by_client', lease_until = NULL
+		WHERE device = ? AND (? = '' OR owner_wxid = ?) AND status = 'pending' AND id IN (%s)`,
+		strings.Join(placeholders, ",")),
+		args...,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
 func (s *Store) GetReplyAction(ctx context.Context, id int64) (bridge.ModuleOutboxItem, error) {
 	item, err := s.findOutboxItem(ctx, id)
 	if errors.Is(err, sql.ErrNoRows) {

@@ -197,6 +197,31 @@ curl -X POST \
 外部系统不要依赖管理密码接口，推荐使用 `/api/v1/messages/{kind}`、
 `/api/v1/transfers/accept`、`/api/v1/transfers/decline` 和 `/api/v1/outbox/{id}`。
 
+## 取消积压的待发送任务
+
+`POST /api/v1/outbox/cancel` 用于清理还卡在 `pending`（排队中、尚未下发给手机模块执行）状态的旧任务；`leased`（已下发给手机模块正在执行）、`sent`、`failed` 的任务不受影响，也不会被取消。
+
+API Key 已绑定设备时，省略 `device`/`owner_wxid` 会自动用该 Key 自己的设备和当前登录账号；若显式传了另一个设备或账号，请求会被 403（`device_forbidden`/`owner_wxid_forbidden`）拒绝——一个令牌只能取消自己的积压，不能影响别的设备。用管理员密码调用不受设备绑定限制，但必须显式传 `device`。
+
+省略 `ids` 取消该设备当前全部 `pending` 任务；传 `ids` 只取消其中仍为 `pending` 的那部分：
+
+```bash
+curl -X POST \
+  -H "X-Bridge-API-Key: <your-api-key>" \
+  -H "Content-Type: application/json" \
+  -d '{}' \
+  http://127.0.0.1:8088/api/v1/outbox/cancel
+# => {"ok":true,"protocol_version":"v1","cancelled":68}
+```
+
+```bash
+curl -X POST \
+  -H "X-Bridge-API-Key: <your-api-key>" \
+  -H "Content-Type: application/json" \
+  -d '{"ids":[36965,36966]}' \
+  http://127.0.0.1:8088/api/v1/outbox/cancel
+```
+
 ## 实时事件
 
 ```bash

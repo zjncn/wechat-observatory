@@ -604,6 +604,7 @@ const openAPIDocsHTML = `<!doctype html>
             <div class="endpoint"><span class="method">GET</span><code>/api/v1/messages</code><span>补拉或查询消息信封</span></div>
             <div class="endpoint"><span class="method">GET</span><code>/api/v1/ws</code><span>实时消息 WebSocket</span></div>
             <div class="endpoint"><span class="method">GET</span><code>/api/v1/outbox/{id}</code><span>查询发送任务状态</span></div>
+            <div class="endpoint"><span class="method">POST</span><code>/api/v1/outbox/cancel</code><span>取消本设备积压的 pending 任务</span></div>
             <div class="endpoint"><span class="method">POST</span><code>/api/v1/messages/text</code><span>发送文本</span></div>
             <div class="endpoint"><span class="method">POST</span><code>/api/v1/messages/image</code><span>发送图片</span></div>
             <div class="endpoint"><span class="method">POST</span><code>/api/v1/messages/video</code><span>发送视频</span></div>
@@ -1089,6 +1090,44 @@ const openAPIJSONDocument = `{
           "400": { "$ref": "#/components/responses/ErrorResponse" },
           "401": { "$ref": "#/components/responses/ErrorResponse" },
           "404": { "$ref": "#/components/responses/ErrorResponse" }
+        }
+      }
+    },
+    "/api/v1/outbox/cancel": {
+      "post": {
+        "tags": ["外部查询"],
+        "summary": "取消积压的待发送任务",
+        "description": "只能取消调用方自己的 pending（排队中、尚未下发给手机模块执行）任务，已 leased/sent/failed 的任务不受影响。API Key 已绑定设备时，省略 device/owner_wxid 会自动用该 Key 自己的设备和当前账号；若显式传入了另一个设备或账号，请求会被 403（device_forbidden/owner_wxid_forbidden）拒绝，因此一个令牌永远只能清理自己的积压，不能影响别的设备。省略 ids 则取消该设备当前全部 pending 任务；传 ids 则只取消其中仍为 pending 的部分。用管理员密码调用时不受设备绑定限制，但必须显式传 device。",
+        "security": [{ "BridgeAPIKeyHeader": [] }, { "BridgeAPIKeyQuery": [] }, { "BridgePasswordHeader": [] }, { "BridgePasswordQuery": [] }],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/OutboxCancelRequest" },
+              "example": { "ids": [36965, 36966] }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "取消完成，返回实际被取消的任务数",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "ok": { "type": "boolean" },
+                    "protocol_version": { "type": "string" },
+                    "cancelled": { "type": "integer", "format": "int64", "description": "实际从 pending 转为 cancelled 的任务数。" }
+                  }
+                },
+                "example": { "ok": true, "protocol_version": "v1", "cancelled": 2 }
+              }
+            }
+          },
+          "400": { "$ref": "#/components/responses/ErrorResponse" },
+          "401": { "$ref": "#/components/responses/ErrorResponse" },
+          "403": { "$ref": "#/components/responses/ErrorResponse" }
         }
       }
     },
@@ -1950,6 +1989,18 @@ const openAPIJSONDocument = `{
           "device": { "type": "string", "description": "API Key 绑定设备时可省略。" },
           "owner_wxid": { "type": "string", "description": "API Key 绑定设备时可省略；若提供必须是当前登录账号。" },
           "chat_record_id": { "type": "integer", "format": "int64", "minimum": 1, "description": "本机 message 表中待收转账的原始入站消息 ID。" }
+        }
+      },
+      "OutboxCancelRequest": {
+        "type": "object",
+        "properties": {
+          "device": { "type": "string", "description": "API Key 绑定设备时可省略；用管理员密码调用时必填。" },
+          "owner_wxid": { "type": "string", "description": "API Key 绑定设备时可省略；若提供必须是当前登录账号。" },
+          "ids": {
+            "type": "array",
+            "items": { "type": "integer", "format": "int64", "minimum": 1 },
+            "description": "要取消的 outbox_id 列表；省略时取消该设备下当前全部 pending（排队中未下发给手机模块）的任务。"
+          }
         }
       },
       "MiniProgramMessageRequest": {

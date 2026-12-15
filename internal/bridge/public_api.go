@@ -7,6 +7,7 @@ package bridge
 import (
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"strconv"
 	"strings"
@@ -93,6 +94,46 @@ func (s *HTTPServer) getV1OutboxItem(w http.ResponseWriter, r *http.Request) {
 		ProtocolVersion: "v1",
 		Outbox:          publicOutboxEnvelope(item),
 	})
+}
+
+// cancelV1Outbox cancels still-pending outbox items that belong to the
+// calling API key's own device (or, with the admin password, to the device
+// named in the request). An API key is always bound to exactly one device
+// (see bindPublicDeviceFilter), so a device-scoped token can only ever
+// cancel its own backlog, never another device's.
+func (s *HTTPServer) cancelV1Outbox(w http.ResponseWriter, r *http.Request) {
+	r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
+	var req CancelOutboxRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil && !errors.Is(err, io.EOF) {
+		writeError(w, http.StatusBadRequest, "invalid_json", err.Error())
+		return
+	}
+	device, ownerWxID, ok := s.bindPublicDeviceFilter(w, r, strings.TrimSpace(req.Device), strings.TrimSpace(req.OwnerWxID))
+	if !ok {
+		return
+	}
+	if device == "" {
+		writeError(w, http.StatusBadRequest, "device_required", "device is required")
+		return
+	}
+	cancelled, err := s.service.CancelPendingOutbox(r.Context(), device, ownerWxID, req.IDs)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "cancel_failed", err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, PublicCancelOutboxResponse{OK: true, ProtocolVersion: "v1", Cancelled: cancelled})
+}
+
+type CancelOutboxRequest struct {
+	Device    string  `json:"device,omitempty"`
+	OwnerWxID string  `json:"owner_wxid,omitempty"`
+	IDs       []int64 `json:"ids,omitempty"`
+}
+
+type PublicCancelOutboxResponse struct {
+	OK              bool   `json:"ok"`
+	ProtocolVersion string `json:"protocol_version"`
+	Cancelled       int64  `json:"cancelled"`
 }
 
 type PublicSendResponse struct {
