@@ -1,6 +1,6 @@
 /*
  * @input LSPosed/Xposed hook callbacks, BridgeConfig, WeChat runtime classes, HTTP/WebSocket transport
- * @output Message observation uploads, contact snapshots, Action Outbox sends, and source-bound transfer acceptance/decline
+ * @output Message observation uploads, contact snapshots, Action Outbox sends, and source-bound transfer acceptance/decline/probe with optional receive-channel selection
  * @position Central Android module runtime that bridges WeChat internals with the gateway service
  * @auto-doc Update header and folder INDEX.md when this file changes
  */
@@ -5275,6 +5275,9 @@ public final class HookEntry implements IXposedHookLoadPackage {
         if ("transfer_decline".equals(dispatchItem.kind)) {
             return sendTransferDeclineAction(config, classLoader, dispatchItem.item);
         }
+        if ("transfer_probe".equals(dispatchItem.kind)) {
+            return sendTransferProbeAction(config, classLoader, dispatchItem.item);
+        }
         if (isBlank(dispatchItem.wxid)) {
             return SendResult.failed("wxid is required");
         }
@@ -5370,10 +5373,53 @@ public final class HookEntry implements IXposedHookLoadPackage {
             if (!isBlank(transfer.receiverWxid) && !isBlank(currentWxid) && !currentWxid.equals(transfer.receiverWxid)) {
                 return SendResult.failed("transfer receiver does not match the current WeChat account");
             }
-            return confirmTransfer(classLoader, sourceChatRecordId, sourceSender, groupUsername, transfer, "confirm");
+            String receiveChannel = firstNonBlank(
+                    item.optString("receive_channel", ""),
+                    payload == null ? "" : payload.optString("receive_channel", "")).trim().toLowerCase(Locale.ROOT);
+            return confirmTransfer(classLoader, sourceChatRecordId, sourceSender, groupUsername, transfer, "confirm", receiveChannel);
         } catch (Throwable t) {
             log("transfer diag: accept failed: " + fullErrorChain(t));
             return SendResult.failed("transfer accept failed: " + shortError(t));
+        }
+    }
+
+    private static SendResult sendTransferProbeAction(BridgeConfig config, ClassLoader classLoader, JSONObject item) {
+        try {
+            JSONObject payload = item.optJSONObject("payload_json");
+            long sourceChatRecordId = firstPositiveLong(
+                    item.optLong("chat_record_id", 0L),
+                    item.optLong("source_chat_record_id", 0L),
+                    payload == null ? 0L : payload.optLong("chat_record_id", 0L),
+                    payload == null ? 0L : payload.optLong("source_chat_record_id", 0L));
+            if (sourceChatRecordId <= 0L) {
+                return SendResult.failed("chat_record_id is required");
+            }
+            Object db = ensureMessageDatabase(config);
+            if (db == null) {
+                return SendResult.failed("WeChat message database is not available for transfer lookup");
+            }
+            ChatHistorySource source = loadChatHistorySource(db, sourceChatRecordId);
+            if (source == null) {
+                return SendResult.failed("source transfer message was not found in local WeChat message database");
+            }
+            String transferXML = normalizeMessageContent(source.talker, source.content, source.type);
+            TransferMessageParser.Result transfer = TransferMessageParser.parse(transferXML);
+            if (!transfer.isTransfer()) {
+                return SendResult.failed("source_chat_record_id is not a transfer message");
+            }
+            String groupUsername = isChatroomTalker(source.talker) ? source.talker : "";
+            String sourceSender = isBlank(groupUsername) ? source.talker : extractChatroomSender(source.content);
+            ClassLoader runtimeLoader = runtimeClassLoader(classLoader);
+            ensureWeChatRegistriesForTransfer(runtimeLoader);
+            probeTransferClassChain(runtimeLoader);
+            Object[] sceneHolder = new Object[1];
+            int status = queryTransferStatus(runtimeLoader, transfer, groupUsername, 1, 10L, sceneHolder);
+            logRecvChannelFieldsOnce(sceneHolder[0]);
+            log("transfer probe source_chat_record_id=" + sourceChatRecordId + " status=" + status);
+            return SendResult.sent(sourceChatRecordId);
+        } catch (Throwable t) {
+            log("transfer diag: probe failed: " + fullErrorChain(t));
+            return SendResult.failed("transfer probe failed: " + shortError(t));
         }
     }
 
@@ -5426,7 +5472,7 @@ public final class HookEntry implements IXposedHookLoadPackage {
             if (!isBlank(transfer.receiverWxid) && !isBlank(currentWxid) && !currentWxid.equals(transfer.receiverWxid)) {
                 return SendResult.failed("transfer receiver does not match the current WeChat account");
             }
-            return confirmTransfer(classLoader, sourceChatRecordId, sourceSender, groupUsername, transfer, "refuse");
+            return confirmTransfer(classLoader, sourceChatRecordId, sourceSender, groupUsername, transfer, "refuse", "");
         } catch (Throwable t) {
             log("transfer diag: decline failed: " + fullErrorChain(t));
             return SendResult.failed("transfer decline failed: " + shortError(t));
@@ -5439,7 +5485,8 @@ public final class HookEntry implements IXposedHookLoadPackage {
             String sourceSender,
             String groupUsername,
             TransferMessageParser.Result transfer,
-            String operation) throws Exception {
+            String operation,
+            String receiveChannel) throws Exception {
         // z2/m1's Kernel-readiness state is per-ClassLoader; WeChat's Tinker hot-patch
         // loads a second copy of these classes under a different loader (see
         // runtimeClassLoader()'s isPatchedWeChatLoader preference). Resolving here,
@@ -5450,8 +5497,9 @@ public final class HookEntry implements IXposedHookLoadPackage {
         ensureWeChatRegistriesForTransfer(classLoader);
         probeTransferClassChain(classLoader);
         int initialStatus = 0;
+        Object[] initialSceneHolder = new Object[1];
         try {
-            initialStatus = queryTransferStatus(classLoader, transfer, groupUsername, 1, 10L);
+            initialStatus = queryTransferStatus(classLoader, transfer, groupUsername, 1, 10L, initialSceneHolder);
         } catch (Throwable t) {
             log("transfer pre-confirm query unavailable: " + fullErrorChain(t));
         }
@@ -5482,6 +5530,20 @@ public final class HookEntry implements IXposedHookLoadPackage {
                 long.class,
                 String.class,
                 String.class);
+        int recvAccountType = 1;
+        String recvBindSerial = "";
+        String desiredChannelName = "confirm".equals(operation) ? recvChannelDisplayName(receiveChannel) : null;
+        if (desiredChannelName != null) {
+            RecvChannelChoice choice = pickRecvChannel(initialSceneHolder[0], desiredChannelName);
+            if (choice != null) {
+                recvAccountType = choice.type;
+                recvBindSerial = choice.bindSerial;
+            } else {
+                log("recv channel '" + receiveChannel + "' (" + desiredChannelName
+                        + ") not found/unavailable for source_chat_record_id=" + sourceChatRecordId
+                        + "; falling back to default balance channel");
+            }
+        }
         Object confirmScene = newTransferScene(
                 confirmConstructor,
                 transfer.transactionId,
@@ -5491,8 +5553,8 @@ public final class HookEntry implements IXposedHookLoadPackage {
                 sourceSender,
                 transfer.invalidTime,
                 groupUsername,
-                1,
-                "",
+                recvAccountType,
+                recvBindSerial,
                 null,
                 0L,
                 sourceSender,
@@ -5583,7 +5645,7 @@ public final class HookEntry implements IXposedHookLoadPackage {
             ClassLoader classLoader,
             TransferMessageParser.Result transfer,
             String groupUsername) throws Exception {
-        return queryTransferStatus(classLoader, transfer, groupUsername, 3, 20L);
+        return queryTransferStatus(classLoader, transfer, groupUsername, 3, 20L, null);
     }
 
     private static int queryTransferStatus(
@@ -5592,6 +5654,16 @@ public final class HookEntry implements IXposedHookLoadPackage {
             String groupUsername,
             int maxAttempts,
             long timeoutSeconds) throws Exception {
+        return queryTransferStatus(classLoader, transfer, groupUsername, maxAttempts, timeoutSeconds, null);
+    }
+
+    private static int queryTransferStatus(
+            ClassLoader classLoader,
+            TransferMessageParser.Result transfer,
+            String groupUsername,
+            int maxAttempts,
+            long timeoutSeconds,
+            Object[] lastSceneOut) throws Exception {
         ensureWeChatRegistriesForTransfer(classLoader);
         Class<?> queryClass = findClass(classLoader, "com.tencent.mm.plugin.remittance.model.h1");
         ensureTransferCallbackHook(queryClass, TRANSFER_QUERY_CALLBACK_HOOKED, TRANSFER_QUERY_WAITERS);
@@ -5640,6 +5712,9 @@ public final class HookEntry implements IXposedHookLoadPackage {
                             + queryWaiter.code + " " + queryWaiter.message);
                 }
                 lastStatus = (int) getLongField(queryScene, "h");
+                if (lastSceneOut != null) {
+                    lastSceneOut[0] = queryScene;
+                }
             } finally {
                 TRANSFER_QUERY_WAITERS.remove(queryScene);
             }
@@ -5657,6 +5732,184 @@ public final class HookEntry implements IXposedHookLoadPackage {
     private static boolean isTerminalTransferStatus(int status) {
         return status == 2001 || status == 2002 || status == 2003
                 || status == 2004 || status == 2005;
+    }
+
+    private static String recvChannelDisplayName(String receiveChannel) {
+        if ("zero_wallet".equals(receiveChannel)) {
+            return "零钱通";
+        }
+        if ("balance".equals(receiveChannel)) {
+            return "零钱";
+        }
+        return null;
+    }
+
+    private static final class RecvChannelChoice {
+        final int type;
+        final String bindSerial;
+
+        RecvChannelChoice(int type, String bindSerial) {
+            this.type = type;
+            this.bindSerial = bindSerial;
+        }
+    }
+
+    /**
+     * recv_account_info ("D") and its per-channel fields (a=recv_channel_type,
+     * b=recv_channel_name, f=recv_channel_avail_state, t=bind_serial) are
+     * empirically-determined field letters for this WeChat build, matching the
+     * existing "h"=status convention on h1 above; re-discover them with
+     * dumpRecvChannelListElementFields (wired to the transfer_probe outbox kind)
+     * after a WeChat update shifts R8's field naming.
+     */
+    private static RecvChannelChoice pickRecvChannel(Object queryScene, String channelName) {
+        if (queryScene == null || isBlank(channelName)) {
+            return null;
+        }
+        try {
+            Field dField = findFieldAny(queryScene.getClass(), "D");
+            dField.setAccessible(true);
+            Object recvAccountInfo = dField.get(queryScene);
+            if (recvAccountInfo == null) {
+                return null;
+            }
+            List<?> channels = null;
+            outer:
+            for (Class<?> c = recvAccountInfo.getClass(); c != null && c != Object.class; c = c.getSuperclass()) {
+                for (Field f : c.getDeclaredFields()) {
+                    if (Modifier.isStatic(f.getModifiers()) || !List.class.isAssignableFrom(f.getType())) {
+                        continue;
+                    }
+                    f.setAccessible(true);
+                    Object v = f.get(recvAccountInfo);
+                    if (v instanceof List && !((List<?>) v).isEmpty()
+                            && String.valueOf(((List<?>) v).get(0)).contains("RecvChannel{")) {
+                        channels = (List<?>) v;
+                        break outer;
+                    }
+                }
+            }
+            if (channels == null) {
+                return null;
+            }
+            for (Object element : channels) {
+                if (element == null) {
+                    continue;
+                }
+                String name = getStringField(element, "b");
+                if (!channelName.equals(name)) {
+                    continue;
+                }
+                long availState = getLongField(element, "f");
+                if (availState != 1) {
+                    continue;
+                }
+                long type = getLongField(element, "a");
+                String bindSerial = getStringField(element, "t");
+                return new RecvChannelChoice((int) type, bindSerial);
+            }
+            return null;
+        } catch (Throwable t) {
+            log("pickRecvChannel failed: " + fullErrorChain(t));
+            return null;
+        }
+    }
+
+    private static void dumpRecvChannelListElementFields(Object recvAccountInfo) {
+        if (recvAccountInfo == null) {
+            return;
+        }
+        try {
+            for (Class<?> current = recvAccountInfo.getClass(); current != null && current != Object.class;
+                    current = current.getSuperclass()) {
+                for (Field field : current.getDeclaredFields()) {
+                    if (Modifier.isStatic(field.getModifiers()) || !List.class.isAssignableFrom(field.getType())) {
+                        continue;
+                    }
+                    field.setAccessible(true);
+                    Object listValue;
+                    try {
+                        listValue = field.get(recvAccountInfo);
+                    } catch (Throwable ignored) {
+                        continue;
+                    }
+                    if (!(listValue instanceof List) || ((List<?>) listValue).isEmpty()) {
+                        continue;
+                    }
+                    for (Object element : (List<?>) listValue) {
+                        if (element == null || !String.valueOf(element).contains("RecvChannel{")) {
+                            continue;
+                        }
+                        StringBuilder sb = new StringBuilder("recvChannelElementFields " + element.getClass().getName() + " [");
+                        for (Class<?> ec = element.getClass(); ec != null && ec != Object.class; ec = ec.getSuperclass()) {
+                            for (Field ef : ec.getDeclaredFields()) {
+                                if (Modifier.isStatic(ef.getModifiers())) {
+                                    continue;
+                                }
+                                ef.setAccessible(true);
+                                Object ev;
+                                try {
+                                    ev = ef.get(element);
+                                } catch (Throwable ignored) {
+                                    ev = "<err>";
+                                }
+                                sb.append(ef.getName()).append("(").append(ef.getType().getSimpleName()).append(")=")
+                                        .append(ev).append("; ");
+                            }
+                        }
+                        sb.append("]");
+                        log(sb.toString());
+                    }
+                }
+            }
+        } catch (Throwable t) {
+            log("dumpRecvChannelListElementFields failed: " + fullErrorChain(t));
+        }
+    }
+
+    private static void logRecvChannelFieldsOnce(Object queryScene) {
+        if (queryScene == null) {
+            return;
+        }
+        try {
+            for (Class<?> current = queryScene.getClass(); current != null && current != Object.class;
+                    current = current.getSuperclass()) {
+                for (Field field : current.getDeclaredFields()) {
+                    if (Modifier.isStatic(field.getModifiers())) {
+                        continue;
+                    }
+                    field.setAccessible(true);
+                    Object value;
+                    try {
+                        value = field.get(queryScene);
+                    } catch (Throwable ignored) {
+                        continue;
+                    }
+                    if (value == null) {
+                        continue;
+                    }
+                    String text;
+                    try {
+                        text = String.valueOf(value);
+                    } catch (Throwable t) {
+                        text = "<toString failed: " + t + ">";
+                    }
+                    if (!text.contains("RecvAccountInfo") && !text.contains("RecvChannel")) {
+                        continue;
+                    }
+                    String label = "recvChannelField " + current.getName() + "." + field.getName()
+                            + " type=" + field.getType().getName() + " value=";
+                    int chunkSize = 3000;
+                    for (int offset = 0; offset < text.length(); offset += chunkSize) {
+                        int end = Math.min(offset + chunkSize, text.length());
+                        log(label + "[part " + (offset / chunkSize) + "]=" + text.substring(offset, end));
+                    }
+                    dumpRecvChannelListElementFields(value);
+                }
+            }
+        } catch (Throwable t) {
+            log("logRecvChannelFieldsOnce failed: " + fullErrorChain(t));
+        }
     }
 
     private static void ensureTransferCallbackHook(

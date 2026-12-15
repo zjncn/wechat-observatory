@@ -558,6 +558,9 @@ func actionPayloadJSON(req SendActionRequest) (json.RawMessage, error) {
 	if len(req.SourceChatRecordIDs) > 0 {
 		payload["source_chat_record_ids"] = req.SourceChatRecordIDs
 	}
+	if req.ReceiveChannel != "" {
+		payload["receive_channel"] = req.ReceiveChannel
+	}
 	raw, err := json.Marshal(payload)
 	if err != nil {
 		return nil, err

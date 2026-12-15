@@ -37,6 +37,7 @@ const (
 	OutboxKindRevoke         = "revoke"
 	OutboxKindTransferAccept  = "transfer_accept"
 	OutboxKindTransferDecline = "transfer_decline"
+	OutboxKindTransferProbe   = "transfer_probe"
 
 	OutboxKindChatHistory = "chat_history"
 	OutboxKindMiniProgram = "mini_program"
@@ -252,6 +253,7 @@ type SendActionRequest struct {
 	LocationPoiID       string   `json:"location_poi_id,omitempty"`
 	LocationFromPoiList bool     `json:"location_from_poi_list,omitempty"`
 	LocationPoiTips     string   `json:"location_poi_category_tips,omitempty"`
+	ReceiveChannel      string   `json:"receive_channel,omitempty"`
 }
 
 func (req SendActionRequest) Validate(defaultDevice string) (SendActionRequest, error) {
@@ -267,7 +269,8 @@ func (req SendActionRequest) Validate(defaultDevice string) (SendActionRequest, 
 	if req.Device == "" {
 		return req, errors.New("device is required")
 	}
-	if (req.Kind == OutboxKindTransferAccept || req.Kind == OutboxKindTransferDecline) && len(req.WxIDs) == 0 {
+	isTransferAction := req.Kind == OutboxKindTransferAccept || req.Kind == OutboxKindTransferDecline || req.Kind == OutboxKindTransferProbe
+	if isTransferAction && len(req.WxIDs) == 0 {
 		// The Android module resolves the conversation and sender from the exact
 		// local source message, so callers cannot substitute a mismatched wxid.
 		req.WxIDs = []string{""}
@@ -276,7 +279,7 @@ func (req SendActionRequest) Validate(defaultDevice string) (SendActionRequest, 
 	}
 	for i := range req.WxIDs {
 		req.WxIDs[i] = strings.TrimSpace(req.WxIDs[i])
-		if req.WxIDs[i] == "" && req.Kind != OutboxKindTransferAccept && req.Kind != OutboxKindTransferDecline {
+		if req.WxIDs[i] == "" && !isTransferAction {
 			return req, errors.New("wx_ids cannot contain empty values")
 		}
 	}
@@ -400,6 +403,12 @@ func (req SendActionRequest) Validate(defaultDevice string) (SendActionRequest, 
 		if req.Text == "" {
 			req.Text = "[收款]"
 		}
+		req.ReceiveChannel = strings.ToLower(strings.TrimSpace(req.ReceiveChannel))
+		switch req.ReceiveChannel {
+		case "", "balance", "zero_wallet":
+		default:
+			return req, errors.New("receive_channel must be balance or zero_wallet")
+		}
 	case OutboxKindTransferDecline:
 		if req.ChatRecordID <= 0 {
 			return req, errors.New("chat_record_id is required")
@@ -407,6 +416,14 @@ func (req SendActionRequest) Validate(defaultDevice string) (SendActionRequest, 
 		req.SourceChatRecordID = req.ChatRecordID
 		if req.Text == "" {
 			req.Text = "[拒收转账]"
+		}
+	case OutboxKindTransferProbe:
+		if req.ChatRecordID <= 0 {
+			return req, errors.New("chat_record_id is required")
+		}
+		req.SourceChatRecordID = req.ChatRecordID
+		if req.Text == "" {
+			req.Text = "[转账探测]"
 		}
 	case OutboxKindLink:
 		if req.SourceChatRecordID <= 0 {
@@ -485,7 +502,7 @@ func (req SendActionRequest) Validate(defaultDevice string) (SendActionRequest, 
 			}
 		}
 	default:
-		return req, errors.New("kind must be text, image, video, voice, file, emoji, location, quote, link, mini_program, chat_history, revoke, or transfer_accept")
+		return req, errors.New("kind must be text, image, video, voice, file, emoji, location, quote, link, mini_program, chat_history, revoke, transfer_accept, transfer_decline, or transfer_probe")
 	}
 	return req, nil
 }

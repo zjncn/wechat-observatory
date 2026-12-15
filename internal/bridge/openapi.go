@@ -953,9 +953,9 @@ const openAPIJSONDocument = `{
       "post": {
         "tags": ["外部发送"],
         "summary": "收取待收转账",
-        "description": "按本机原始入站消息 chat_record_id 收款。模块会再次核对消息类型、待收状态、金额、付款人和当前收款账号，并在 transferquery 返回 2001 后才 ACK sent。不要传 wx_ids。",
+        "description": "按本机原始入站消息 chat_record_id 收款。模块会再次核对消息类型、待收状态、金额、付款人和当前收款账号，并在 transferquery 返回 2001 后才 ACK sent。不要传 wx_ids。可选 receive_channel 指定收款到零钱（balance，默认）还是零钱通（zero_wallet）；该账号/该笔转账若不提供零钱通选项会自动退回零钱，不会报错。",
         "security": [{ "BridgeAPIKeyHeader": [] }, { "BridgeAPIKeyQuery": [] }, { "BridgePasswordHeader": [] }, { "BridgePasswordQuery": [] }],
-        "requestBody": { "required": true, "content": { "application/json": { "schema": { "$ref": "#/components/schemas/TransferAcceptRequest" }, "example": { "chat_record_id": 123456 } } } },
+        "requestBody": { "required": true, "content": { "application/json": { "schema": { "$ref": "#/components/schemas/TransferAcceptRequest" }, "example": { "chat_record_id": 123456, "receive_channel": "zero_wallet" } } } },
         "responses": {
           "200": { "$ref": "#/components/responses/SendQueuedResponse" },
           "400": { "$ref": "#/components/responses/ErrorResponse" },
@@ -970,6 +970,20 @@ const openAPIJSONDocument = `{
         "description": "按本机原始入站消息 chat_record_id 拒收，钱款原路退回付款人。模块会再次核对消息类型、待收状态、金额、付款人和当前收款账号，并在 transferquery 返回非 2001 的终态后才 ACK sent。已经收下（到账状态 2001）的转账无法通过此接口撤回或退还。不要传 wx_ids。",
         "security": [{ "BridgeAPIKeyHeader": [] }, { "BridgeAPIKeyQuery": [] }, { "BridgePasswordHeader": [] }, { "BridgePasswordQuery": [] }],
         "requestBody": { "required": true, "content": { "application/json": { "schema": { "$ref": "#/components/schemas/TransferDeclineRequest" }, "example": { "chat_record_id": 123456 } } } },
+        "responses": {
+          "200": { "$ref": "#/components/responses/SendQueuedResponse" },
+          "400": { "$ref": "#/components/responses/ErrorResponse" },
+          "401": { "$ref": "#/components/responses/ErrorResponse" }
+        }
+      }
+    },
+    "/api/v1/transfers/probe": {
+      "post": {
+        "tags": ["外部发送"],
+        "summary": "只读查询待收转账的可用收款渠道",
+        "description": "按本机原始入站消息 chat_record_id 发起一次 transferquery，不做任何收款/拒收操作，也不影响转账的待收状态。用于在调用 transfers/accept 前确认该笔转账是否提供零钱通等可选收款渠道；结果记录在模块 logcat（WechatGateway 标签，recvChannelField / recvChannelElementFields），当前未在 HTTP 响应中返回结构化数据。不要传 wx_ids。",
+        "security": [{ "BridgeAPIKeyHeader": [] }, { "BridgeAPIKeyQuery": [] }, { "BridgePasswordHeader": [] }, { "BridgePasswordQuery": [] }],
+        "requestBody": { "required": true, "content": { "application/json": { "schema": { "$ref": "#/components/schemas/TransferProbeRequest" }, "example": { "chat_record_id": 123456 } } } },
         "responses": {
           "200": { "$ref": "#/components/responses/SendQueuedResponse" },
           "400": { "$ref": "#/components/responses/ErrorResponse" },
@@ -1912,7 +1926,12 @@ const openAPIJSONDocument = `{
         "properties": {
           "device": { "type": "string", "description": "API Key 绑定设备时可省略。" },
           "owner_wxid": { "type": "string", "description": "API Key 绑定设备时可省略；若提供必须是当前登录账号。" },
-          "chat_record_id": { "type": "integer", "format": "int64", "minimum": 1, "description": "本机 message 表中待收转账的原始入站消息 ID。" }
+          "chat_record_id": { "type": "integer", "format": "int64", "minimum": 1, "description": "本机 message 表中待收转账的原始入站消息 ID。" },
+          "receive_channel": {
+            "type": "string",
+            "enum": ["balance", "zero_wallet"],
+            "description": "收款到账渠道，省略或 balance 为零钱（默认行为），zero_wallet 为零钱通。仅在转账本身在该账号上确实提供零钱通选项（recv_channel_avail_state=1）时生效；若找不到对应可用渠道，模块会记录日志并退回默认的零钱渠道，不会报错失败。"
+          }
         }
       },
       "TransferDeclineRequest": {
@@ -1922,6 +1941,15 @@ const openAPIJSONDocument = `{
           "device": { "type": "string", "description": "API Key 绑定设备时可省略。" },
           "owner_wxid": { "type": "string", "description": "API Key 绑定设备时可省略；若提供必须是当前登录账号。" },
           "chat_record_id": { "type": "integer", "format": "int64", "minimum": 1, "description": "本机 message 表中待收转账的原始入站消息 ID；转账必须仍处于待收状态。" }
+        }
+      },
+      "TransferProbeRequest": {
+        "type": "object",
+        "required": ["chat_record_id"],
+        "properties": {
+          "device": { "type": "string", "description": "API Key 绑定设备时可省略。" },
+          "owner_wxid": { "type": "string", "description": "API Key 绑定设备时可省略；若提供必须是当前登录账号。" },
+          "chat_record_id": { "type": "integer", "format": "int64", "minimum": 1, "description": "本机 message 表中待收转账的原始入站消息 ID。" }
         }
       },
       "MiniProgramMessageRequest": {
@@ -1996,11 +2024,16 @@ const openAPIJSONDocument = `{
           "wx_ids": {
             "type": "array",
             "items": { "type": "string" },
-            "description": "目标好友 wxid 或群 room id。除 transfer_accept 外必填；不要传显示名。"
+            "description": "目标好友 wxid 或群 room id。除 transfer_accept / transfer_decline / transfer_probe 外必填；不要传显示名。"
           },
           "kind": {
             "type": "string",
-            "enum": ["text", "image", "video", "voice", "file", "emoji", "location", "quote", "link", "revoke", "mini_program", "chat_history", "transfer_accept"]
+            "enum": ["text", "image", "video", "voice", "file", "emoji", "location", "quote", "link", "revoke", "mini_program", "chat_history", "transfer_accept", "transfer_decline", "transfer_probe"]
+          },
+          "receive_channel": {
+            "type": "string",
+            "enum": ["balance", "zero_wallet"],
+            "description": "仅 kind=transfer_accept 时有效。省略或 balance 为零钱，zero_wallet 为零钱通；不可用时自动退回零钱。"
           },
           "text": { "type": "string" },
           "media_kind": { "type": "string" },
