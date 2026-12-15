@@ -113,6 +113,18 @@ public final class HookEntry implements IXposedHookLoadPackage {
     private static final ThreadLocal<Boolean> TENPAY_SIGN_FALLBACK_TRANSFER_ACTIVE = new ThreadLocal<>();
     private static final ConcurrentHashMap<Object, NetworkResultWaiter> TRANSFER_CONFIRM_WAITERS = new ConcurrentHashMap<>();
     private static final ConcurrentHashMap<Object, NetworkResultWaiter> TRANSFER_QUERY_WAITERS = new ConcurrentHashMap<>();
+    // link/mini_program/chat_history all go through WeChat's shared appmsg-forward
+    // pipeline (oz0.r parse + a single send() entry point). Two outbox lanes for
+    // different wxids run concurrently (see laneKey = wxid+"|"+kind), and WeChat's
+    // appmsg builder appears to cache/mutate the parsed appMsg object across calls
+    // with identical content, so concurrent sends here corrupt each other and both
+    // end up with no matching row in the local message table: this was the "too many
+    // messages -> send fails" pattern with same-content link broadcasts repeatedly
+    // failing on every target in the same cycle. Serializing the parse+send+verify
+    // critical section removes the race; the ~10s verification wait already makes
+    // these calls slow, so losing cross-wxid concurrency for this kind of send only
+    // is an acceptable trade for actually completing instead of failing outright.
+    private static final Object APPMSG_SEND_LOCK = new Object();
     private static final ExecutorService POST_EXECUTOR = Executors.newFixedThreadPool(4, new ThreadFactory() {
         @Override
         public Thread newThread(Runnable runnable) {
@@ -7135,33 +7147,35 @@ public final class HookEntry implements IXposedHookLoadPackage {
         final String targetTitle = title;
         final String targetDescription = description;
         final String targetRecordItemXML = recordItemXML;
-        final long beforeMsgId;
-        try {
-            beforeMsgId = readMaxMessageId(db);
-        } catch (Throwable t) {
-            return SendResult.failed("chat_history send verification failed before send: " + shortError(t));
-        }
-        try {
-            Long createdMsgId = callOnMainThread(new Callable<Long>() {
-                @Override
-                public Long call() throws Exception {
-                    return Long.valueOf(sendViaChatHistoryAppMsg(targetClassLoader, targetWxid, targetTitle, targetDescription, targetRecordItemXML));
-                }
-            });
-            if (createdMsgId == null || createdMsgId.longValue() <= 0L) {
-                log("sendChatHistory appmsg sender returned no message id; wait for outgoing chat_history record");
+        synchronized (APPMSG_SEND_LOCK) {
+            final long beforeMsgId;
+            try {
+                beforeMsgId = readMaxMessageId(db);
+            } catch (Throwable t) {
+                return SendResult.failed("chat_history send verification failed before send: " + shortError(t));
             }
-        } catch (Throwable t) {
-            return SendResult.failed("WeChat chat_history send failed via appmsg path: " + shortError(t));
-        }
+            try {
+                Long createdMsgId = callOnMainThread(new Callable<Long>() {
+                    @Override
+                    public Long call() throws Exception {
+                        return Long.valueOf(sendViaChatHistoryAppMsg(targetClassLoader, targetWxid, targetTitle, targetDescription, targetRecordItemXML));
+                    }
+                });
+                if (createdMsgId == null || createdMsgId.longValue() <= 0L) {
+                    log("sendChatHistory appmsg sender returned no message id; wait for outgoing chat_history record");
+                }
+            } catch (Throwable t) {
+                return SendResult.failed("WeChat chat_history send failed via appmsg path: " + shortError(t));
+            }
 
-        long msgId = waitForOutgoingAppMsgMessage(config, targetWxid, beforeMsgId, 10000L, "chat_history", APPMSG_TYPE_CHAT_HISTORY);
-        if (msgId > 0L) {
-            postVerifiedOutgoingMessage(config, db, msgId, "chat_history");
-            log("sendChatHistory verified outgoing chat_history msgId=" + msgId);
-            return SendResult.sent(msgId);
+            long msgId = waitForOutgoingAppMsgMessage(config, targetWxid, beforeMsgId, 10000L, "chat_history", APPMSG_TYPE_CHAT_HISTORY);
+            if (msgId > 0L) {
+                postVerifiedOutgoingMessage(config, db, msgId, "chat_history");
+                log("sendChatHistory verified outgoing chat_history msgId=" + msgId);
+                return SendResult.sent(msgId);
+            }
+            return SendResult.failed("WeChat chat_history send invoked but no outgoing chat_history message was recorded");
         }
-        return SendResult.failed("WeChat chat_history send invoked but no outgoing chat_history message was recorded");
     }
 
     private static SendResult sendLink(BridgeConfig config, ClassLoader classLoader, String wxid, String title, String description, String url, String appName, String thumbUrl) {
@@ -7281,32 +7295,34 @@ public final class HookEntry implements IXposedHookLoadPackage {
         final String targetWxid = wxid;
         final Object targetAppMsg = appMsg;
         final int[] targetTypes = expectedAppMsgTypes;
-        final long beforeMsgId;
-        try {
-            beforeMsgId = readMaxMessageId(db);
-        } catch (Throwable t) {
-            return SendResult.failed(kind + " send verification failed before send: " + shortError(t));
-        }
-        try {
-            Long createdMsgId = callOnMainThread(new Callable<Long>() {
-                @Override
-                public Long call() throws Exception {
-                    return Long.valueOf(sendViaAppMsgObject(targetClassLoader, targetWxid, targetAppMsg));
-                }
-            });
-            if (createdMsgId == null || createdMsgId.longValue() <= 0L) {
-                log("send " + kind + " appmsg sender returned no message id; wait for outgoing appmsg record");
+        synchronized (APPMSG_SEND_LOCK) {
+            final long beforeMsgId;
+            try {
+                beforeMsgId = readMaxMessageId(db);
+            } catch (Throwable t) {
+                return SendResult.failed(kind + " send verification failed before send: " + shortError(t));
             }
-        } catch (Throwable t) {
-            return SendResult.failed("WeChat " + kind + " send failed via appmsg path: " + shortError(t));
+            try {
+                Long createdMsgId = callOnMainThread(new Callable<Long>() {
+                    @Override
+                    public Long call() throws Exception {
+                        return Long.valueOf(sendViaAppMsgObject(targetClassLoader, targetWxid, targetAppMsg));
+                    }
+                });
+                if (createdMsgId == null || createdMsgId.longValue() <= 0L) {
+                    log("send " + kind + " appmsg sender returned no message id; wait for outgoing appmsg record");
+                }
+            } catch (Throwable t) {
+                return SendResult.failed("WeChat " + kind + " send failed via appmsg path: " + shortError(t));
+            }
+            long msgId = waitForOutgoingAppMsgMessage(config, targetWxid, beforeMsgId, 10000L, kind, targetTypes);
+            if (msgId > 0L) {
+                postVerifiedOutgoingMessage(config, db, msgId, kind);
+                log("send " + kind + " verified outgoing appmsg msgId=" + msgId);
+                return SendResult.sent(msgId);
+            }
+            return SendResult.failed("WeChat " + kind + " send invoked but no outgoing appmsg message was recorded");
         }
-        long msgId = waitForOutgoingAppMsgMessage(config, targetWxid, beforeMsgId, 10000L, kind, targetTypes);
-        if (msgId > 0L) {
-            postVerifiedOutgoingMessage(config, db, msgId, kind);
-            log("send " + kind + " verified outgoing appmsg msgId=" + msgId);
-            return SendResult.sent(msgId);
-        }
-        return SendResult.failed("WeChat " + kind + " send invoked but no outgoing appmsg message was recorded");
     }
 
     // The static send(appMsg, String, String, String, String, byte[])->Pair method on this
